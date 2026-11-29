@@ -1,5 +1,6 @@
 #include "ble_setup.h"
 #include "human_face_detect.hpp"
+#include "pedestrian_detect.hpp"
 
 #include "driver/gpio.h"
 #include "driver/sdspi_host.h"
@@ -43,10 +44,12 @@ constexpr int kBurstPhotos = 3;
 constexpr int kBurstGapMs = 300;
 constexpr int64_t kCooldownUs = 15 * 1000 * 1000;
 constexpr float kFaceMin = 0.50f;
+constexpr float kPersonMin = 0.60f;
 
 bool camera_up = false;
 bool sd_ready = false;
 HumanFaceDetect *faces = nullptr;
+PedestrianDetect *people = nullptr;   // camera in de doos: een mens, niet alleen een gezicht
 volatile bool snap_requested = false;
 volatile bool look_requested = false;
 volatile bool armed = false;
@@ -617,6 +620,24 @@ struct FaceHit {
     float best;
 };
 
+// Een mens in beeld (hele persoon, ook van opzij of van achter).
+FaceHit look_for_people(const camera_fb_t *frame) {
+    dl::image::img_t image = {};
+    image.data = frame->buf;
+    image.width = static_cast<uint16_t>(frame->width);
+    image.height = static_cast<uint16_t>(frame->height);
+    image.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB565BE;
+
+    FaceHit hit = {0, 0.f};
+    for (const auto &person : people->run(image)) {
+        hit.count++;
+        if (person.score > hit.best) {
+            hit.best = person.score;
+        }
+    }
+    return hit;
+}
+
 FaceHit look_for_faces(const camera_fb_t *frame) {
     dl::image::img_t image = {};
     image.data = frame->buf;
@@ -718,6 +739,10 @@ void run(void *) {
         halt("Stop. Het gezichtsmodel start niet.");
     }
     ESP_LOGI(TAG, "Gezichtsmodel klaar");
+    people = new PedestrianDetect();
+    if (people == nullptr) {
+        halt("Stop. Het personenmodel start niet.");
+    }
 
     if (!start_detect()) {
         halt("Stop. De camera start niet.");
@@ -803,16 +828,17 @@ void run(void *) {
             continue;
         }
 
-        FaceHit hit = look_for_faces(frame);
+        const bool box = box_ready && !wifi_armed;
+        FaceHit hit = box ? look_for_people(frame) : look_for_faces(frame);
         esp_camera_fb_return(frame);
 
         int64_t now = esp_timer_get_time();
         if (now >= next_log) {
-            ESP_LOGI(TAG, "gezichten %d score %.2f", hit.count, hit.best);
+            ESP_LOGI(TAG, "%s %d score %.2f", box ? "personen" : "gezichten", hit.count, hit.best);
             next_log = now + 1000000;
         }
 
-        bool seen = hit.count > 0 && hit.best >= kFaceMin;
+        bool seen = hit.count > 0 && hit.best >= (box ? kPersonMin : kFaceMin);
         if (warmup > 0) {
             warmup--;
             seen = false;
