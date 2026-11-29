@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "host/ble_hs.h"
@@ -195,6 +196,114 @@ void cam_forget_setup(void)
     nvs_erase_key(h, "enrolled");
     nvs_commit(h);
     nvs_close(h);
+}
+
+// ---------- foto's ----------
+
+static uint8_t s_photo_key[kPubLen];
+static bool s_photo_key_loaded = false;
+
+static bool load_photo_key(void)
+{
+    if (s_photo_key_loaded) {
+        return true;
+    }
+    nvs_handle_t h;
+    if (nvs_open("camid", NVS_READONLY, &h) != ESP_OK) {
+        return false;
+    }
+    size_t len = kPubLen;
+    s_photo_key_loaded = nvs_get_blob(h, "photokey", s_photo_key, &len) == ESP_OK && len == kPubLen;
+    nvs_close(h);
+    return s_photo_key_loaded;
+}
+
+void cam_photo_key_set(const char *b64)
+{
+    uint8_t raw[kPubLen + 4];
+    size_t olen = 0;
+    if (mbedtls_base64_decode(raw, sizeof(raw), &olen, reinterpret_cast<const unsigned char *>(b64), strlen(b64)) != 0
+        || olen != kPubLen || raw[0] != 0x04) {
+        return;
+    }
+    if (load_photo_key() && memcmp(raw, s_photo_key, kPubLen) == 0) {
+        return;
+    }
+    nvs_handle_t h;
+    if (nvs_open("camid", NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    nvs_set_blob(h, "photokey", raw, kPubLen);
+    nvs_commit(h);
+    nvs_close(h);
+    memcpy(s_photo_key, raw, kPubLen);
+    s_photo_key_loaded = true;
+    ESP_LOGI(TAG, "fotosleutel van WinProx bewaard");
+}
+
+bool cam_has_photo_key(void)
+{
+    return load_photo_key();
+}
+
+uint8_t *cam_seal_photo(const uint8_t *jpeg, size_t len, size_t *out_len)
+{
+    if (!load_photo_key()) {
+        return nullptr;
+    }
+    const size_t header = 4 + kPubLen + kIvLen + kTagLen;
+    uint8_t *out = static_cast<uint8_t *>(heap_caps_malloc(header + len, MALLOC_CAP_SPIRAM));
+    if (out == nullptr) {
+        return nullptr;
+    }
+
+    mbedtls_ecp_group grp;
+    mbedtls_mpi d, z;
+    mbedtls_ecp_point q, server;
+    mbedtls_ecp_group_init(&grp);
+    mbedtls_mpi_init(&d);
+    mbedtls_mpi_init(&z);
+    mbedtls_ecp_point_init(&q);
+    mbedtls_ecp_point_init(&server);
+    uint8_t shared[32 + 12];
+    uint8_t key[32];
+    size_t olen = 0;
+    bool ok = mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_SECP256R1) == 0
+        && mbedtls_ecp_gen_keypair(&grp, &d, &q, rng, nullptr) == 0
+        && mbedtls_ecp_point_write_binary(&grp, &q, MBEDTLS_ECP_PF_UNCOMPRESSED, &olen, out + 4, kPubLen) == 0
+        && olen == kPubLen
+        && mbedtls_ecp_point_read_binary(&grp, &server, s_photo_key, kPubLen) == 0
+        && mbedtls_ecdh_compute_shared(&grp, &z, &server, &d, rng, nullptr) == 0
+        && mbedtls_mpi_write_binary(&z, shared, 32) == 0;
+    mbedtls_ecp_point_free(&server);
+    mbedtls_ecp_point_free(&q);
+    mbedtls_mpi_free(&z);
+    mbedtls_mpi_free(&d);
+    mbedtls_ecp_group_free(&grp);
+
+    if (ok) {
+        memcpy(shared + 32, "wpx-photo-v1", 12);
+        mbedtls_sha256(shared, sizeof(shared), key, 0);
+        memcpy(out, "WPX1", 4);
+        uint8_t *iv = out + 4 + kPubLen;
+        uint8_t *tag = iv + kIvLen;
+        esp_fill_random(iv, kIvLen);
+        mbedtls_gcm_context gcm;
+        mbedtls_gcm_init(&gcm);
+        ok = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, key, 256) == 0
+            && mbedtls_gcm_crypt_and_tag(&gcm, MBEDTLS_GCM_ENCRYPT, len, iv, kIvLen,
+                                         reinterpret_cast<const unsigned char *>("WPX1"), 4,
+                                         jpeg, out + header, kTagLen, tag) == 0;
+        mbedtls_gcm_free(&gcm);
+    }
+    memset(shared, 0, sizeof(shared));
+    memset(key, 0, sizeof(key));
+    if (!ok) {
+        free(out);
+        return nullptr;
+    }
+    *out_len = header + len;
+    return out;
 }
 
 // ---------- versleuteling ----------
