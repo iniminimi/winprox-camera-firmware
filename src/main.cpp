@@ -806,30 +806,6 @@ void load_saved_wifi() {
     }
 }
 
-bool store_screen(const char *screen) {
-    nvs_handle_t handle;
-    if (nvs_open("camwifi", NVS_READWRITE, &handle) != ESP_OK) {
-        return false;
-    }
-    esp_err_t err = nvs_set_str(handle, "screen", screen);
-    if (err == ESP_OK) {
-        err = nvs_commit(handle);
-    }
-    nvs_close(handle);
-    return err == ESP_OK;
-}
-
-bool load_screen(char *screen, size_t cap) {
-    nvs_handle_t handle;
-    if (nvs_open("camwifi", NVS_READONLY, &handle) != ESP_OK) {
-        return false;
-    }
-    size_t len = cap;
-    esp_err_t err = nvs_get_str(handle, "screen", screen, &len);
-    nvs_close(handle);
-    return err == ESP_OK && screen[0] != '\0';
-}
-
 void store_box_key(const char *key) {
     nvs_handle_t handle;
     if (nvs_open("camwifi", NVS_READWRITE, &handle) != ESP_OK) {
@@ -851,48 +827,6 @@ esp_err_t box_event(esp_http_client_event_t *evt) {
         box_body[box_len] = '\0';
     }
     return ESP_OK;
-}
-
-void announce_box(const char *screen, const char *camera) {
-    char body[96];
-    snprintf(body, sizeof(body), "{\"screen\":\"%s\",\"camera\":\"%s\"}", screen, camera);
-    box_len = 0;
-    box_body[0] = '\0';
-    esp_http_client_config_t config = {};
-    config.url = "https://winprox.app/api/v1/cameras/box";
-    config.method = HTTP_METHOD_POST;
-    config.timeout_ms = 10000;
-    config.crt_bundle_attach = esp_crt_bundle_attach;
-    config.event_handler = box_event;
-    esp_http_client_handle_t client = esp_http_client_init(&config);
-    if (client == nullptr) {
-        return;
-    }
-    esp_http_client_set_header(client, "Content-Type", "application/json");
-    esp_http_client_set_header(client, "Accept", "application/json");
-    esp_http_client_set_post_field(client, body, static_cast<int>(strlen(body)));
-    esp_err_t err = esp_http_client_perform(client);
-    int status = esp_http_client_get_status_code(client);
-    esp_http_client_cleanup(client);
-    if (err != ESP_OK || status != 200) {
-        return;
-    }
-    const char *mark = strstr(box_body, "\"camera_key\":\"");
-    if (mark != nullptr) {
-        mark += 14;
-        char key[80] = {};
-        size_t i = 0;
-        while (*mark != '\0' && *mark != '"' && i + 1 < sizeof(key)) {
-            key[i++] = *mark++;
-        }
-        key[i] = '\0';
-        if (strncmp(key, "wpcam_", 6) == 0) {
-            store_box_key(key);
-            ESP_LOGI(TAG, "camera gekoppeld");
-        }
-    } else if (strstr(box_body, "\"status\":\"waiting\"") != nullptr) {
-        ESP_LOGI(TAG, "wacht op bevestiging van het scherm");
-    }
 }
 
 // ---------- installatie via het scherm (Bluetooth) ----------
@@ -1564,12 +1498,6 @@ void card_task(void *) {
             }
             snprintf(mac, sizeof(mac), "%02X%02X%02X%02X%02X%02X", raw[0], raw[1], raw[2], raw[3], raw[4], raw[5]);
             memcpy(device_mac, mac, sizeof(device_mac));
-        }
-        static int64_t next_box = 0;
-        char screen[13] = {};
-        if (load_screen(screen, sizeof(screen)) && esp_timer_get_time() >= next_box) {
-            next_box = esp_timer_get_time() + 30LL * 1000000LL;
-            announce_box(screen, mac);
         }
         static int64_t next_beat = 0;
         if (cam_is_enrolled() && esp_timer_get_time() >= next_beat) {
