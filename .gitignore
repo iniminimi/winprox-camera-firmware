@@ -1,0 +1,6 @@
+.pio/
+.vscode/
+# Komen via dependencies.lock (ESP-IDF component manager).
+managed_components/
+# Testbeeld van de camera, kan een gezicht bevatten.
+preview.jpg
