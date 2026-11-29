@@ -4030,6 +4030,25 @@ CONFIG_HUMAN_FACE_DETECT_MODEL_IN_FLASH_RODATA=y
 # default:
 CONFIG_HUMAN_FACE_DETECT_MODEL_LOCATION=0
 # end of models: human_face_detect
+
+#
+# models: pedestrian_detect
+#
+# default:
+CONFIG_FLASH_PEDESTRIAN_DETECT_PICO_S8_V1=y
+# default:
+CONFIG_PEDESTRIAN_DETECT_PICO_S8_V1=y
+# default:
+CONFIG_DEFAULT_PEDESTRIAN_DETECT_MODEL=0
+# default:
+CONFIG_PEDESTRIAN_DETECT_MODEL_IN_FLASH_RODATA=y
+# default:
+# CONFIG_PEDESTRIAN_DETECT_MODEL_IN_FLASH_PARTITION is not set
+# default:
+# CONFIG_PEDESTRIAN_DETECT_MODEL_IN_SDCARD is not set
+# default:
+CONFIG_PEDESTRIAN_DETECT_MODEL_LOCATION=0
+# end of models: pedestrian_detect
 # end of Component config
 
 # default:
