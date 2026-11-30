@@ -90,6 +90,8 @@ camera_config_t base_config() {
 // Zou de doos met de lens op zijn kop liggen: dan draait de sensor elk beeld 180 graden
 // (verticaal én horizontaal spiegelen), zodat foto's en herkenning rechtop zijn.
 constexpr bool kSensorUpsideDown = false;
+constexpr int kPhotoDenoise = 5;     // 0 = uit, 1-8 = steeds sterker
+constexpr int kPhotoSharpness = 1;   // -3 tot 3
 
 bool start_camera(pixformat_t format, framesize_t size) {
     static bool pins_ready = false;
@@ -125,6 +127,17 @@ bool start_camera(pixformat_t format, framesize_t size) {
             }
             sensor->set_vflip(sensor, base_vflip ? 0 : 1);
             sensor->set_hmirror(sensor, base_hmirror ? 0 : 1);
+        }
+        // Foto (JPEG): minder korrel. Ruisonderdrukking van de sensor, dode en witte
+        // pixels wegwerken, en iets scherper. Voor de herkenning (RGB565) niet nodig.
+        if (format == PIXFORMAT_JPEG) {
+            ESP_LOGI(TAG, "sensor voor: denoise %d, scherpte %d, gain-plafond %d, bpc %d, wpc %d",
+                     sensor->status.denoise, sensor->status.sharpness, sensor->status.gainceiling,
+                     sensor->status.bpc, sensor->status.wpc);
+            sensor->set_denoise(sensor, kPhotoDenoise);
+            sensor->set_sharpness(sensor, kPhotoSharpness);
+            sensor->set_bpc(sensor, 1);
+            sensor->set_wpc(sensor, 1);
         }
     }
     return true;
