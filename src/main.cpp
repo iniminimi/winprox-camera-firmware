@@ -265,8 +265,22 @@ bool save_box_photo(const uint8_t *jpeg, size_t len) {
             break;
         }
     }
+    // In stukken via intern geheugen schrijven, met korte pauzes: één grote
+    // schrijfactie uit PSRAM liet de kaart time-outen en de watchdog afgaan.
     FILE *file = fopen(path, "wb");
-    bool ok = file != nullptr && fwrite(sealed, 1, sealed_len, file) == sealed_len;
+    bool ok = file != nullptr;
+    static uint8_t *chunk = nullptr;
+    constexpr size_t kChunk = 4096;
+    if (chunk == nullptr) {
+        chunk = static_cast<uint8_t *>(heap_caps_malloc(kChunk, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
+    }
+    ok = ok && chunk != nullptr;
+    for (size_t done = 0; ok && done < sealed_len; done += kChunk) {
+        size_t n = sealed_len - done < kChunk ? sealed_len - done : kChunk;
+        memcpy(chunk, sealed + done, n);
+        ok = fwrite(chunk, 1, n, file) == n;
+        vTaskDelay(1);
+    }
     if (file != nullptr) {
         fclose(file);
     }
@@ -1103,6 +1117,10 @@ bool json_str(const char *body, const char *key, char *out, size_t cap) {
     m += strlen(pat);
     size_t i = 0;
     while (*m != '\0' && *m != '"' && i + 1 < cap) {
+        // JSON mag "/" als "\/" schrijven (Laravel doet dat in base64).
+        if (*m == '\\' && m[1] != '\0') {
+            m++;
+        }
         out[i++] = *m++;
     }
     out[i] = '\0';
@@ -1213,6 +1231,9 @@ void camera_heartbeat() {
     esp_err_t err = esp_http_client_perform(client);
     int status = esp_http_client_get_status_code(client);
     esp_http_client_cleanup(client);
+    ESP_LOGI(TAG, "statuscheck %d, kaart %s, fotosleutel %s, opvraging %s", status,
+             sd_ready ? "ok" : "uit", cam_has_photo_key() ? "ja" : "nee",
+             strstr(box_body, "\"pull\":\"photos\"") != nullptr ? "ja" : "nee");
     if (err == ESP_OK && status == 200) {
         char photo_key[100];
         if (json_str(box_body, "photo_key", photo_key, sizeof(photo_key))) {
