@@ -87,9 +87,9 @@ camera_config_t base_config() {
     return config;
 }
 
-// De doos ligt met de lens op zijn kop: de sensor draait elk beeld 180 graden
+// Zou de doos met de lens op zijn kop liggen: dan draait de sensor elk beeld 180 graden
 // (verticaal én horizontaal spiegelen), zodat foto's en herkenning rechtop zijn.
-constexpr bool kSensorUpsideDown = true;
+constexpr bool kSensorUpsideDown = false;
 
 bool start_camera(pixformat_t format, framesize_t size) {
     static bool pins_ready = false;
