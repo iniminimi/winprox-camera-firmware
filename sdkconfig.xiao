@@ -3921,6 +3921,29 @@ CONFIG_WIFI_PROV_STA_ALL_CHANNEL_SCAN=y
 # end of Wi-Fi Provisioning Manager
 
 #
+# models: coco_detect
+#
+# default:
+# CONFIG_FLASH_COCO_DETECT_YOLO11N_S8_V1 is not set
+# default:
+# CONFIG_FLASH_COCO_DETECT_YOLO11N_S8_V2 is not set
+# CONFIG_FLASH_COCO_DETECT_YOLO11N_S8_V3 is not set
+CONFIG_FLASH_COCO_DETECT_YOLO11N_320_S8_V3=y
+# default:
+CONFIG_COCO_DETECT_YOLO11N_320_S8_V3=y
+# default:
+CONFIG_DEFAULT_COCO_DETECT_MODEL=3
+# default:
+CONFIG_COCO_DETECT_MODEL_IN_FLASH_RODATA=y
+# default:
+# CONFIG_COCO_DETECT_MODEL_IN_FLASH_PARTITION is not set
+# default:
+# CONFIG_COCO_DETECT_MODEL_IN_SDCARD is not set
+# default:
+CONFIG_COCO_DETECT_MODEL_LOCATION=0
+# end of models: coco_detect
+
+#
 # Camera configuration
 #
 # default:
@@ -4026,25 +4049,6 @@ CONFIG_HUMAN_FACE_DETECT_MODEL_IN_FLASH_RODATA=y
 # default:
 CONFIG_HUMAN_FACE_DETECT_MODEL_LOCATION=0
 # end of models: human_face_detect
-
-#
-# models: pedestrian_detect
-#
-# default:
-CONFIG_FLASH_PEDESTRIAN_DETECT_PICO_S8_V1=y
-# default:
-CONFIG_PEDESTRIAN_DETECT_PICO_S8_V1=y
-# default:
-CONFIG_DEFAULT_PEDESTRIAN_DETECT_MODEL=0
-# default:
-CONFIG_PEDESTRIAN_DETECT_MODEL_IN_FLASH_RODATA=y
-# default:
-# CONFIG_PEDESTRIAN_DETECT_MODEL_IN_FLASH_PARTITION is not set
-# default:
-# CONFIG_PEDESTRIAN_DETECT_MODEL_IN_SDCARD is not set
-# default:
-CONFIG_PEDESTRIAN_DETECT_MODEL_LOCATION=0
-# end of models: pedestrian_detect
 # end of Component config
 
 # default:

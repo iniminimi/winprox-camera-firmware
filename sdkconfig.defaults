@@ -25,3 +25,8 @@ CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y
 
 # TLS en de fotoversleuteling in PSRAM: intern geheugen blijft vrij voor de camera-DMA.
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+
+# Gsm herkennen (COCO "cell phone"): het snelle 320-model.
+# CONFIG_FLASH_COCO_DETECT_YOLO11N_S8_V3 is not set
+CONFIG_FLASH_COCO_DETECT_YOLO11N_320_S8_V3=y
+CONFIG_DEFAULT_COCO_DETECT_MODEL=3
