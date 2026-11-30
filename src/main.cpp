@@ -53,7 +53,8 @@ bool camera_up = false;
 bool sd_ready = false;
 HumanFaceDetect *faces = nullptr;
 COCODetect *things = nullptr;          // gsm herkennen (COCO "cell phone")
-volatile bool phone_test = false;      // seriecommando PHONE: meten   // camera in de doos: een mens, niet alleen een gezicht
+volatile bool phone_test = false;      // seriecommando PHONE: meten
+volatile bool orient_test = false;     // seriecommando ORIENT: welke draaiing ziet mensen   // camera in de doos: een mens, niet alleen een gezicht
 volatile bool snap_requested = false;
 volatile bool look_requested = false;
 volatile bool armed = false;
@@ -837,13 +838,26 @@ bool photo_has_person(const uint8_t *jpeg, size_t len, int width, int height) {
         image.data = up;
         image.width = static_cast<uint16_t>(h);
         image.height = static_cast<uint16_t>(w);
+        // De bytevolgorde van de JPEG-decoder is niet zeker: eerst LE, anders BE.
+        float best_le = 0.f;
+        float best_be = 0.f;
         image.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB565LE;
         for (const auto &thing : things->run(image)) {
-            if (thing.category == 0 && thing.score >= kPhotoPersonMin) {
-                person = true;
-                break;
+            if (thing.category == 0 && thing.score > best_le) {
+                best_le = thing.score;
             }
         }
+        if (best_le < kPhotoPersonMin) {
+            vTaskDelay(1);
+            image.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB565BE;
+            for (const auto &thing : things->run(image)) {
+                if (thing.category == 0 && thing.score > best_be) {
+                    best_be = thing.score;
+                }
+            }
+        }
+        person = best_le >= kPhotoPersonMin || best_be >= kPhotoPersonMin;
+        ESP_LOGI(TAG, "controle foto: persoon LE %.2f BE %.2f", best_le, best_be);
     }
     free(up);
     free(rgb);
@@ -1068,6 +1082,46 @@ void run(void *) {
             continue;
         }
 
+        if (orient_test) {
+            // Meting: beste persoonscore per draaiing (ruw, rechtsom, linksom).
+            static uint8_t *turned = nullptr;
+            const size_t need = static_cast<size_t>(frame->width) * frame->height * 2;
+            if (turned == nullptr) {
+                turned = static_cast<uint8_t *>(heap_caps_malloc(need, MALLOC_CAP_SPIRAM));
+            }
+            float best[3] = {0.f, 0.f, 0.f};
+            float phone[3] = {0.f, 0.f, 0.f};
+            for (int mode = 0; mode < 3 && turned != nullptr; mode++) {
+                dl::image::img_t image = {};
+                if (mode == 0) {
+                    image.data = frame->buf;
+                    image.width = static_cast<uint16_t>(frame->width);
+                    image.height = static_cast<uint16_t>(frame->height);
+                } else {
+                    if (mode == 1) {
+                        rotate90_cw(frame->buf, frame->width, frame->height, turned);
+                    } else {
+                        rotate90_ccw(frame->buf, frame->width, frame->height, turned);
+                    }
+                    image.data = turned;
+                    image.width = static_cast<uint16_t>(frame->height);
+                    image.height = static_cast<uint16_t>(frame->width);
+                }
+                image.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB565BE;
+                for (const auto &thing : things->run(image)) {
+                    if (thing.category == 0 && thing.score > best[mode]) {
+                        best[mode] = thing.score;
+                    } else if (thing.category == 67 && thing.score > phone[mode]) {
+                        phone[mode] = thing.score;
+                    }
+                }
+            }
+            ESP_LOGI(TAG, "draaiing persoon ruw %.2f rechtsom %.2f linksom %.2f | gsm %.2f %.2f %.2f",
+                     best[0], best[1], best[2], phone[0], phone[1], phone[2]);
+            esp_camera_fb_return(frame);
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
         if (phone_test) {
             // Meting: hoe snel en hoe vaak ziet het COCO-model een gsm (klasse 67)?
             dl::image::img_t image = {};
@@ -1739,6 +1793,12 @@ void scan_networks() {
 void handle_wifi_line(char *line) {
     if (strncmp(line, "PAIR ", 5) == 0) {
         start_pair(line + 5);
+        return;
+    }
+    if (strcmp(line, "ORIENT") == 0) {
+        orient_test = !orient_test;
+        printf("ORIENT %s\n", orient_test ? "aan" : "uit");
+        fflush(stdout);
         return;
     }
     if (strcmp(line, "PHONE") == 0) {
