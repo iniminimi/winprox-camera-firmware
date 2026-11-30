@@ -307,6 +307,49 @@ bool save_box_photo(const uint8_t *jpeg, size_t len) {
     return ok;
 }
 
+// Foto's van één reeks, bewaard tot de camera stilstaat.
+constexpr int kBoxPending = 3;
+uint8_t *box_pending[kBoxPending] = {};
+size_t box_pending_len[kBoxPending] = {};
+int box_pending_count = 0;
+
+bool box_keep(const uint8_t *jpeg, size_t len) {
+    if (box_pending_count >= kBoxPending) {
+        return false;
+    }
+    uint8_t *copy = static_cast<uint8_t *>(heap_caps_malloc(len, MALLOC_CAP_SPIRAM));
+    if (copy == nullptr) {
+        return false;
+    }
+    memcpy(copy, jpeg, len);
+    box_pending[box_pending_count] = copy;
+    box_pending_len[box_pending_count] = len;
+    box_pending_count++;
+    return true;
+}
+
+// Camera uit, dan de reeks versleuteld wegschrijven.
+bool box_flush() {
+    if (box_pending_count == 0) {
+        return false;
+    }
+    if (camera_up) {
+        esp_camera_deinit();
+        camera_up = false;
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    int saved = 0;
+    for (int i = 0; i < box_pending_count; i++) {
+        if (save_box_photo(box_pending[i], box_pending_len[i])) {
+            saved++;
+        }
+        free(box_pending[i]);
+        box_pending[i] = nullptr;
+    }
+    box_pending_count = 0;
+    return saved > 0;
+}
+
 bool box_name_time(const char *name, time_t *out) {
     if (strlen(name) != 12 || strcasecmp(name + 8, ".WPX") != 0 || name[0] == 'U' || name[0] == 'u') {
         return false;
@@ -551,8 +594,10 @@ bool deliver_jpeg(camera_fb_t *kept, bool send_over_usb, const char *upload_name
     size_t nbytes = kept->len;
 
     // Camera in de doos: nooit leesbaar op de kaart, alleen versleuteld.
+    // Camera in de doos: eerst een kopie in PSRAM. Schrijven pas als de camera
+    // stilstaat; kaart en beeldstroom samen lieten de kaart time-outen.
     if (upload_name == nullptr && !send_over_usb && box_ready) {
-        return save_box_photo(bytes, nbytes);
+        return box_keep(bytes, nbytes);
     }
 
     if (upload_name != nullptr) {
@@ -903,7 +948,7 @@ void run(void *) {
             bool saved = false;
             sd_take();
             if (box_ready && !wifi_armed) {
-                saved = take_photo(false, kBurstPhotos);
+                saved = take_photo(false, kBurstPhotos) && box_flush();
             } else if (wifi_armed) {
                 wifi_job_busy = true;
                 static const char *names[] = {"b0001.jpg", "b0002.jpg", "b0003.jpg"};
