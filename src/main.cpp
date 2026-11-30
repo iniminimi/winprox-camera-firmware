@@ -1,6 +1,6 @@
 #include "ble_setup.h"
 #include "human_face_detect.hpp"
-#include "coco_detect.hpp"
+#include "pedestrian_detect.hpp"
 
 #include "driver/gpio.h"
 #include "driver/sdspi_host.h"
@@ -9,7 +9,6 @@
 #include "esp_heap_caps.h"
 #include "img_converters.h"
 #include "esp_crt_bundle.h"
-#include "lwip/sockets.h"
 #include "esp_random.h"
 #include "esp_sntp.h"
 #include "esp_event.h"
@@ -41,20 +40,16 @@ namespace {
 
 constexpr char TAG[] = "camera";
 constexpr int kMaxPhotos = 50;
-constexpr int kBurstPhotos = 3;
+constexpr int kBurstPhotos = 2;
 constexpr int kBurstGapMs = 300;
 constexpr int64_t kCooldownUs = 15 * 1000 * 1000;
 constexpr float kFaceMin = 0.50f;
 constexpr float kPersonMin = 0.50f;
-constexpr float kPhoneMin = 0.30f;      // gemeten in de doos: gsm omhoog 0,32-0,38; vals alarm alleen zonder mens
-constexpr int kPhonePort = 47810;      // UDP op het eigen netwerk, naar het klokscherm
 
 bool camera_up = false;
 bool sd_ready = false;
 HumanFaceDetect *faces = nullptr;
-COCODetect *things = nullptr;          // gsm herkennen (COCO "cell phone")
-volatile bool phone_test = false;      // seriecommando PHONE: meten
-volatile bool orient_test = false;     // seriecommando ORIENT: welke draaiing ziet mensen   // camera in de doos: een mens, niet alleen een gezicht
+PedestrianDetect *people = nullptr;    // mensen herkennen (~0,1 s per beeld)
 volatile bool snap_requested = false;
 volatile bool look_requested = false;
 volatile bool armed = false;
@@ -782,12 +777,11 @@ bool take_photo(bool send_over_usb, int count, const char * const *upload_names 
 struct FaceHit {
     int count;
     float best;
-    float phone;     // beste score voor een gsm (COCO-klasse 67), 0 = geen
 };
 
-// Eén COCO-run (~1,8 s): mensen (klasse 0) voor de foto's, gsm's (67) voor de QR.
+// Personenmodel (~0,1 s per beeld): snel genoeg voor wie voorbijloopt.
 FaceHit look_for_people(const camera_fb_t *frame) {
-    // De sensor ligt op zijn zij; het model kent mensen en gsm's rechtop.
+    // De sensor ligt op zijn zij; het model kent mensen rechtop.
     static uint8_t *upright = nullptr;
     static size_t upright_cap = 0;
     const size_t need = static_cast<size_t>(frame->width) * frame->height * 2;
@@ -809,26 +803,20 @@ FaceHit look_for_people(const camera_fb_t *frame) {
     }
     image.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB565BE;
 
-    FaceHit hit = {0, 0.f, 0.f};
-    for (const auto &thing : things->run(image)) {
-        if (thing.category == 0) {
-            hit.count++;
-            if (thing.score > hit.best) {
-                hit.best = thing.score;
-            }
-        } else if (thing.category == 67 && thing.score > hit.phone) {
-            hit.phone = thing.score;
+    FaceHit hit = {0, 0.f};
+    for (const auto &person : people->run(image)) {
+        hit.count++;
+        if (person.score > hit.best) {
+            hit.best = person.score;
         }
     }
     return hit;
 }
 
-extern bool wifi_up;
-
 constexpr float kPhotoPersonMin = 0.45f;
 
 bool photo_has_person(const uint8_t *jpeg, size_t len, int width, int height) {
-    if (things == nullptr || width <= 0 || height <= 0) {
+    if (people == nullptr || width <= 0 || height <= 0) {
         return false;
     }
     int w = width / 4;
@@ -850,17 +838,17 @@ bool photo_has_person(const uint8_t *jpeg, size_t len, int width, int height) {
         float best_le = 0.f;
         float best_be = 0.f;
         image.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB565LE;
-        for (const auto &thing : things->run(image)) {
-            if (thing.category == 0 && thing.score > best_le) {
-                best_le = thing.score;
+        for (const auto &found : people->run(image)) {
+            if (found.score > best_le) {
+                best_le = found.score;
             }
         }
         if (best_le < kPhotoPersonMin) {
             vTaskDelay(1);
             image.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB565BE;
-            for (const auto &thing : things->run(image)) {
-                if (thing.category == 0 && thing.score > best_be) {
-                    best_be = thing.score;
+            for (const auto &found : people->run(image)) {
+                if (found.score > best_be) {
+                    best_be = found.score;
                 }
             }
         }
@@ -871,34 +859,6 @@ bool photo_has_person(const uint8_t *jpeg, size_t len, int width, int height) {
     free(rgb);
     vTaskDelay(pdMS_TO_TICKS(20));
     return person;
-}
-
-// "Gsm gezien": UDP-broadcast op het eigen netwerk. Het scherm toont dan de QR,
-// zoals bij een tik, en reageert alleen op zijn eigen camera-ID.
-void send_phone_seen() {
-    static int64_t last = 0;
-    int64_t now = esp_timer_get_time();
-    if (!wifi_up || (last != 0 && now - last < 3000000)) {
-        return;
-    }
-    last = now;
-    char id[12];
-    cam_short_id(id, sizeof(id));
-    char msg[32];
-    int len = snprintf(msg, sizeof(msg), "WPXPHONE %s", id);
-    int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (sock < 0) {
-        return;
-    }
-    int yes = 1;
-    setsockopt(sock, SOL_SOCKET, SO_BROADCAST, &yes, sizeof(yes));
-    struct sockaddr_in to = {};
-    to.sin_family = AF_INET;
-    to.sin_port = htons(kPhonePort);
-    to.sin_addr.s_addr = htonl(INADDR_BROADCAST);
-    sendto(sock, msg, len, 0, reinterpret_cast<struct sockaddr *>(&to), sizeof(to));
-    close(sock);
-    ESP_LOGI(TAG, "gsm gezien, scherm verwittigd");
 }
 
 FaceHit look_for_faces(const camera_fb_t *frame) {
@@ -1001,9 +961,9 @@ void run(void *) {
         halt("Stop. Het gezichtsmodel start niet.");
     }
     ESP_LOGI(TAG, "Gezichtsmodel klaar");
-    things = new COCODetect();
-    if (things == nullptr) {
-        halt("Stop. Het COCO-model start niet.");
+    people = new PedestrianDetect();
+    if (people == nullptr) {
+        halt("Stop. Het personenmodel start niet.");
     }
 
     if (!start_detect()) {
@@ -1090,89 +1050,16 @@ void run(void *) {
             continue;
         }
 
-        if (orient_test) {
-            // Meting: beste persoonscore per draaiing (ruw, rechtsom, linksom).
-            static uint8_t *turned = nullptr;
-            const size_t need = static_cast<size_t>(frame->width) * frame->height * 2;
-            if (turned == nullptr) {
-                turned = static_cast<uint8_t *>(heap_caps_malloc(need, MALLOC_CAP_SPIRAM));
-            }
-            float best[3] = {0.f, 0.f, 0.f};
-            float phone[3] = {0.f, 0.f, 0.f};
-            for (int mode = 0; mode < 3 && turned != nullptr; mode++) {
-                dl::image::img_t image = {};
-                if (mode == 0) {
-                    image.data = frame->buf;
-                    image.width = static_cast<uint16_t>(frame->width);
-                    image.height = static_cast<uint16_t>(frame->height);
-                } else {
-                    if (mode == 1) {
-                        rotate90_cw(frame->buf, frame->width, frame->height, turned);
-                    } else {
-                        rotate90_ccw(frame->buf, frame->width, frame->height, turned);
-                    }
-                    image.data = turned;
-                    image.width = static_cast<uint16_t>(frame->height);
-                    image.height = static_cast<uint16_t>(frame->width);
-                }
-                image.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB565BE;
-                for (const auto &thing : things->run(image)) {
-                    if (thing.category == 0 && thing.score > best[mode]) {
-                        best[mode] = thing.score;
-                    } else if (thing.category == 67 && thing.score > phone[mode]) {
-                        phone[mode] = thing.score;
-                    }
-                }
-            }
-            ESP_LOGI(TAG, "draaiing persoon ruw %.2f rechtsom %.2f linksom %.2f | gsm %.2f %.2f %.2f",
-                     best[0], best[1], best[2], phone[0], phone[1], phone[2]);
-            esp_camera_fb_return(frame);
-            vTaskDelay(pdMS_TO_TICKS(10));
-            continue;
-        }
-        if (phone_test) {
-            // Meting: hoe snel en hoe vaak ziet het COCO-model een gsm (klasse 67)?
-            dl::image::img_t image = {};
-            image.data = frame->buf;
-            image.width = static_cast<uint16_t>(frame->width);
-            image.height = static_cast<uint16_t>(frame->height);
-            image.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB565BE;
-            int64_t t0 = esp_timer_get_time();
-            int phones = 0;
-            int persons = 0;
-            float best = 0.f;
-            for (const auto &hit : things->run(image)) {
-                if (hit.category == 67) {
-                    phones++;
-                    if (hit.score > best) {
-                        best = hit.score;
-                    }
-                } else if (hit.category == 0) {
-                    persons++;
-                }
-            }
-            ESP_LOGI(TAG, "gsm-meting %lld ms: gsm %d (score %.2f), personen %d",
-                     (esp_timer_get_time() - t0) / 1000, phones, best, persons);
-            esp_camera_fb_return(frame);
-            vTaskDelay(pdMS_TO_TICKS(10));
-            continue;
-        }
         const bool box = box_ready && !wifi_armed;
         FaceHit hit = box ? look_for_people(frame) : look_for_faces(frame);
         esp_camera_fb_return(frame);
 
         int64_t now = esp_timer_get_time();
         if (now >= next_log) {
-            ESP_LOGI(TAG, "%s %d score %.2f gsm %.2f", box ? "personen" : "gezichten", hit.count, hit.best, hit.phone);
+            ESP_LOGI(TAG, "%s %d score %.2f", box ? "personen" : "gezichten", hit.count, hit.best);
             next_log = now + 1000000;
         }
 
-        // Twee beelden na elkaar met een gsm: één los vals beeld toont geen QR.
-        static int phone_streak = 0;
-        phone_streak = (box && hit.phone >= kPhoneMin && hit.count > 0) ? phone_streak + 1 : 0;  // gsm zonder mens erbij = vals
-        if (phone_streak >= 1) {
-            send_phone_seen();
-        }
         bool seen = hit.count > 0 && hit.best >= (box ? kPersonMin : kFaceMin);
         if (warmup > 0) {
             warmup--;
@@ -1801,18 +1688,6 @@ void scan_networks() {
 void handle_wifi_line(char *line) {
     if (strncmp(line, "PAIR ", 5) == 0) {
         start_pair(line + 5);
-        return;
-    }
-    if (strcmp(line, "ORIENT") == 0) {
-        orient_test = !orient_test;
-        printf("ORIENT %s\n", orient_test ? "aan" : "uit");
-        fflush(stdout);
-        return;
-    }
-    if (strcmp(line, "PHONE") == 0) {
-        phone_test = !phone_test;
-        printf("PHONE %s\n", phone_test ? "aan" : "uit");
-        fflush(stdout);
         return;
     }
     if (strcmp(line, "SDTEST") == 0) {

@@ -1,15 +1,4 @@
 dependencies:
-  espressif/coco_detect:
-    component_hash: 57b57b574ce9a43b8f0704201255411ed2e898db609e57e2973b64cf075f5601
-    dependencies:
-    - name: espressif/esp-dl
-      registry_url: https://components.espressif.com
-      require: private
-      version: ~3.3.0
-    source:
-      registry_url: https://components.espressif.com/
-      type: service
-    version: 0.3.2
   espressif/dl_fft:
     component_hash: 965be7152132b365061abf5fc5fc7b85e525f73b94a204cdda61cfe9572c0d77
     dependencies:
@@ -102,14 +91,25 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 0.5.2
+  espressif/pedestrian_detect:
+    component_hash: 95734d0df0bdd94d87e5bf21d8f6a8d9ae599db57aac09c9fff26cae6de200cf
+    dependencies:
+    - name: espressif/esp-dl
+      registry_url: https://components.espressif.com
+      require: private
+      version: ~3.3.14
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 0.3.4
   idf:
     source:
       type: idf
     version: 5.4.1
 direct_dependencies:
-- espressif/coco_detect
 - espressif/esp32-camera
 - espressif/human_face_detect
-manifest_hash: e139792ffe37fa8cea14bf6d3cf86582058709b91a97a003a67328567d76877d
+- espressif/pedestrian_detect
+manifest_hash: 27c62638e593014ba3bed989fcf050a1354ede77fa9f6bbe923a19ff82f4643e
 target: esp32s3
 version: 2.0.0
