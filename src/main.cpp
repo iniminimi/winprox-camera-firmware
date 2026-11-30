@@ -1071,7 +1071,7 @@ void run(void *) {
 
         // Twee beelden na elkaar met een gsm: één los vals beeld toont geen QR.
         static int phone_streak = 0;
-        phone_streak = (box && hit.phone >= kPhoneMin) ? phone_streak + 1 : 0;
+        phone_streak = (box && hit.phone >= kPhoneMin && hit.count > 0) ? phone_streak + 1 : 0;  // gsm zonder mens erbij = vals
         if (phone_streak >= 2) {
             send_phone_seen();
         }
