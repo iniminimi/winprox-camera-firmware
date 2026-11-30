@@ -285,7 +285,7 @@ int parse_hhmm(const char *text) {
 }
 SemaphoreHandle_t sd_lock = nullptr;  // camera herstarten en uploaden niet tegelijk
 
-constexpr int kBoxQueue = 40;
+constexpr int kBoxQueue = 12;   // ~300 KB per foto: hooguit ~3,5 MB PSRAM als het net wegvalt
 struct BoxUpload {
     uint8_t *data;
     size_t len;
