@@ -493,7 +493,9 @@ int upload_box_photo(const char *name, const char *key) {
     return (status == 200 || status == 201) ? 0 : -1;
 }
 
-void upload_box_photos(const char *key) {
+// from/until: Unix-tijd van de opvraging; 0 = geen grens. Met een periode
+// gaan alle foto's uit die periode opnieuw, anders enkel de nieuwe.
+void upload_box_photos(const char *key, time_t from, time_t until) {
     constexpr int kMax = 200;
     char (*names)[16] = static_cast<char (*)[16]>(heap_caps_calloc(kMax, 16, MALLOC_CAP_SPIRAM));
     if (names == nullptr) {
@@ -505,7 +507,12 @@ void upload_box_photos(const char *key) {
     if (dir != nullptr) {
         struct dirent *entry;
         while ((entry = readdir(dir)) != nullptr && count < kMax) {
-            if (strlen(entry->d_name) == 12 && strcasecmp(entry->d_name, box_last_sent) > 0) {
+            time_t taken = 0;
+            bool ranged = from > 0 || until > 0;
+            bool in_range = box_name_time(entry->d_name, &taken)
+                && (from <= 0 || taken >= from) && (until <= 0 || taken <= until);
+            if (strlen(entry->d_name) == 12
+                && (ranged ? in_range : strcasecmp(entry->d_name, box_last_sent) > 0)) {
                 strncpy(names[count++], entry->d_name, 15);
             }
         }
@@ -675,9 +682,13 @@ bool take_photo(bool send_over_usb, int count, const char * const *upload_names 
         return false;
     }
 
-    const framesize_t sizes[] = {FRAMESIZE_XGA, FRAMESIZE_SVGA, FRAMESIZE_SXGA, FRAMESIZE_UXGA};
+    // In de doos: 1600x1200 voor herkenbare gezichten; anders zoals vroeger.
+    const framesize_t box_sizes[] = {FRAMESIZE_UXGA, FRAMESIZE_SXGA, FRAMESIZE_XGA, FRAMESIZE_SVGA};
+    const framesize_t test_sizes[] = {FRAMESIZE_XGA, FRAMESIZE_SVGA, FRAMESIZE_SXGA, FRAMESIZE_UXGA};
+    const framesize_t *sizes = box_ready ? box_sizes : test_sizes;
     framesize_t used = FRAMESIZE_INVALID;
-    for (framesize_t size : sizes) {
+    for (int i = 0; i < 4; i++) {
+        framesize_t size = sizes[i];
         if (start_camera(PIXFORMAT_JPEG, size)) {
             used = size;
             break;
@@ -1269,6 +1280,17 @@ void on_ble_ticket(const char *ticket) {
     xQueueSend(setup_queue, &ev, 0);
 }
 
+// Getal uit JSON ("from":1764500000); 0 bij null of ontbrekend.
+long long json_num(const char *body, const char *key) {
+    char pat[40];
+    snprintf(pat, sizeof(pat), "\"%s\":", key);
+    const char *m = strstr(body, pat);
+    if (m == nullptr) {
+        return 0;
+    }
+    return strtoll(m + strlen(pat), nullptr, 10);
+}
+
 bool json_str(const char *body, const char *key, char *out, size_t cap) {
     char pat[40];
     snprintf(pat, sizeof(pat), "\"%s\":\"", key);
@@ -1402,7 +1424,7 @@ void camera_heartbeat() {
             cam_photo_key_set(photo_key);
         }
         if (strstr(box_body, "\"pull\":\"photos\"") != nullptr && box_ready) {
-            upload_box_photos(key);
+            upload_box_photos(key, json_num(box_body, "from"), json_num(box_body, "until"));
         }
     }
     memset(key, 0, sizeof(key));
