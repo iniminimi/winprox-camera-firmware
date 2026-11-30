@@ -565,6 +565,20 @@ void upload_box_photos(const char *key, time_t from, time_t until) {
 }
 
 // Plat, USB-kabel naar links: het hoofd staat rechts. 90° tegen de klok zet het bovenaan.
+// 90 graden met de klok mee (RGB565). Breedte en hoogte wisselen.
+void rotate90_cw(const uint8_t *src, int width, int height, uint8_t *dst) {
+    for (int y = 0; y < height; y++) {
+        for (int x = 0; x < width; x++) {
+            const int src_i = (y * width + x) * 2;
+            const int dst_x = height - 1 - y;
+            const int dst_y = x;
+            const int dst_i = (dst_y * height + dst_x) * 2;
+            dst[dst_i] = src[src_i];
+            dst[dst_i + 1] = src[src_i + 1];
+        }
+    }
+}
+
 bool rotate90_ccw(const uint8_t *src, int width, int height, uint8_t *dst) {
     if (src == nullptr || dst == nullptr || width < 2 || height < 2) {
         return false;
@@ -704,7 +718,8 @@ bool take_photo(bool send_over_usb, int count, const char * const *upload_names 
     }
 
     // In de doos: 1600x1200 voor herkenbare gezichten; anders zoals vroeger.
-    const framesize_t box_sizes[] = {FRAMESIZE_UXGA, FRAMESIZE_SXGA, FRAMESIZE_XGA, FRAMESIZE_SVGA};
+    // 1600x1200 gaf op deze camera kapotte JPEG's ("NO-SOI"); 1024x768 is betrouwbaar.
+    const framesize_t box_sizes[] = {FRAMESIZE_XGA, FRAMESIZE_SVGA, FRAMESIZE_SXGA, FRAMESIZE_UXGA};
     const framesize_t test_sizes[] = {FRAMESIZE_XGA, FRAMESIZE_SVGA, FRAMESIZE_SXGA, FRAMESIZE_UXGA};
     const framesize_t *sizes = box_ready ? box_sizes : test_sizes;
     framesize_t used = FRAMESIZE_INVALID;
@@ -763,10 +778,26 @@ struct FaceHit {
 
 // Eén COCO-run (~1,8 s): mensen (klasse 0) voor de foto's, gsm's (67) voor de QR.
 FaceHit look_for_people(const camera_fb_t *frame) {
+    // De sensor ligt op zijn zij; het model kent mensen en gsm's rechtop.
+    static uint8_t *upright = nullptr;
+    static size_t upright_cap = 0;
+    const size_t need = static_cast<size_t>(frame->width) * frame->height * 2;
+    if (upright_cap < need) {
+        free(upright);
+        upright = static_cast<uint8_t *>(heap_caps_malloc(need, MALLOC_CAP_SPIRAM));
+        upright_cap = upright != nullptr ? need : 0;
+    }
     dl::image::img_t image = {};
-    image.data = frame->buf;
-    image.width = static_cast<uint16_t>(frame->width);
-    image.height = static_cast<uint16_t>(frame->height);
+    if (upright != nullptr) {
+        rotate90_cw(frame->buf, frame->width, frame->height, upright);
+        image.data = upright;
+        image.width = static_cast<uint16_t>(frame->height);
+        image.height = static_cast<uint16_t>(frame->width);
+    } else {
+        image.data = frame->buf;
+        image.width = static_cast<uint16_t>(frame->width);
+        image.height = static_cast<uint16_t>(frame->height);
+    }
     image.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB565BE;
 
     FaceHit hit = {0, 0.f, 0.f};
@@ -798,11 +829,14 @@ bool photo_has_person(const uint8_t *jpeg, size_t len, int width, int height) {
         return false;
     }
     bool person = false;
-    if (jpg2rgb565_bounded(jpeg, len, rgb, static_cast<size_t>(w) * h * 2, JPG_SCALE_4X)) {
+    uint8_t *up = static_cast<uint8_t *>(heap_caps_malloc(static_cast<size_t>(w) * h * 2, MALLOC_CAP_SPIRAM));
+    if (up != nullptr && jpg2rgb565_bounded(jpeg, len, rgb, static_cast<size_t>(w) * h * 2, JPG_SCALE_4X)) {
+        rotate90_cw(rgb, w, h, up);
+        vTaskDelay(1);
         dl::image::img_t image = {};
-        image.data = rgb;
-        image.width = static_cast<uint16_t>(w);
-        image.height = static_cast<uint16_t>(h);
+        image.data = up;
+        image.width = static_cast<uint16_t>(h);
+        image.height = static_cast<uint16_t>(w);
         image.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB565LE;
         for (const auto &thing : things->run(image)) {
             if (thing.category == 0 && thing.score >= kPhotoPersonMin) {
@@ -811,7 +845,9 @@ bool photo_has_person(const uint8_t *jpeg, size_t len, int width, int height) {
             }
         }
     }
+    free(up);
     free(rgb);
+    vTaskDelay(pdMS_TO_TICKS(20));
     return person;
 }
 
