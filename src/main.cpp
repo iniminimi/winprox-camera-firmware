@@ -685,6 +685,19 @@ struct FaceHit {
     float best;
 };
 
+// Een "persoon" die het hele beeld vult (alle vier randen) is ruis van het model:
+// lampen, plafond of iets vlak voor de lens. Een echte mens staat erin, niet errond.
+template <typename R>
+bool real_person(const R &found, int width, int height) {
+    if (found.box.size() < 4) {
+        return false;
+    }
+    const int m = 4;
+    const bool all_edges = found.box[0] <= m && found.box[1] <= m && found.box[2] >= width - 1 - m
+                           && found.box[3] >= height - 1 - m;
+    return !all_edges;
+}
+
 // Personenmodel (~0,1 s per beeld): snel genoeg voor wie voorbijloopt.
 FaceHit look_for_people(const camera_fb_t *frame) {
     // De sensor ligt op zijn zij; het model kent mensen rechtop.
@@ -711,10 +724,14 @@ FaceHit look_for_people(const camera_fb_t *frame) {
 
     FaceHit hit = {0, 0.f};
     for (const auto &person : people->run(image)) {
+        if (!real_person(person, image.width, image.height)) {
+            continue;
+        }
         hit.count++;
         if (person.score > hit.best) {
             hit.best = person.score;
         }
+        ESP_LOGI(TAG, "doos %.2f %d,%d %d,%d", person.score, person.box[0], person.box[1], person.box[2], person.box[3]);
     }
     return hit;
 }
@@ -747,7 +764,7 @@ bool photo_has_person(const uint8_t *jpeg, size_t len, int width, int height) {
         float best_be = 0.f;
         image.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB565LE;
         for (const auto &found : people->run(image)) {
-            if (found.score > best_le) {
+            if (real_person(found, image.width, image.height) && found.score > best_le) {
                 best_le = found.score;
             }
         }
@@ -755,7 +772,7 @@ bool photo_has_person(const uint8_t *jpeg, size_t len, int width, int height) {
             vTaskDelay(1);
             image.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB565BE;
             for (const auto &found : people->run(image)) {
-                if (found.score > best_be) {
+                if (real_person(found, image.width, image.height) && found.score > best_be) {
                     best_be = found.score;
                 }
             }
