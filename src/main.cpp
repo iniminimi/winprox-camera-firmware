@@ -249,18 +249,51 @@ void append_log(const char *path, size_t bytes) {
 }
 
 // ---------- foto's van de camera in de doos ----------
-// Versleuteld met de sleutel van WinProx in /sdcard/wpx, naam = tijd in hex.
-// Oudste eruit na 30 dagen of als de kaart bijna vol is. Upload alleen als
-// een beheerder ze in WinProx opvraagt.
+// Elke foto wordt meteen versleuteld met de sleutel van WinProx en via wifi
+// verstuurd. De SD-kaart bleek naast de camera niet betrouwbaar. Zonder wifi
+// wachten de foto's in PSRAM (hooguit kBoxQueue; de oudste gaan eerst weg).
+// Naam = opnametijd in hex (+ "-n" binnen dezelfde seconde).
 
-constexpr char kBoxDir[] = "/sdcard/wpx";
-constexpr time_t kBoxKeepSec = 30 * 24 * 3600;
-volatile bool box_ready = false;      // ingeschreven + fotosleutel + kaart
-volatile bool box_pull = false;       // WinProx vraagt de foto's
-// De kaart en het herstarten van de camera mogen niet tegelijk: een kaartlezing
-// terwijl de camera opnieuw start, laat de kaart time-outen tot de stroom eraf gaat.
-SemaphoreHandle_t sd_lock = nullptr;
-char box_last_sent[16] = "";          // hoogste naam die WinProx al kreeg
+volatile bool box_ready = false;      // ingeschreven + fotosleutel
+// Schermuren uit WinProx (minuten na middernacht, lokale tijd); -1 = altijd.
+volatile int box_on_from = -1;
+volatile int box_on_until = -1;
+
+// Binnen de schermuren? Zonder juiste tijd of zonder uren: altijd ja.
+bool box_in_hours() {
+    if (box_on_from < 0 || box_on_until < 0 || box_on_from == box_on_until) {
+        return true;
+    }
+    time_t now = time(nullptr);
+    if (now < 1700000000) {
+        return true;
+    }
+    struct tm local;
+    localtime_r(&now, &local);
+    int m = local.tm_hour * 60 + local.tm_min;
+    return box_on_from < box_on_until ? (m >= box_on_from && m < box_on_until)
+                                      : (m >= box_on_from || m < box_on_until);
+}
+
+int parse_hhmm(const char *text) {
+    int h = 0;
+    int m = 0;
+    if (text == nullptr || sscanf(text, "%d:%d", &h, &m) != 2 || h < 0 || h > 23 || m < 0 || m > 59) {
+        return -1;
+    }
+    return h * 60 + m;
+}
+SemaphoreHandle_t sd_lock = nullptr;  // camera herstarten en uploaden niet tegelijk
+
+constexpr int kBoxQueue = 40;
+struct BoxUpload {
+    uint8_t *data;
+    size_t len;
+    char name[20];
+};
+BoxUpload box_queue[kBoxQueue] = {};
+int box_queue_count = 0;
+SemaphoreHandle_t box_queue_lock = nullptr;
 
 void sd_take() {
     if (sd_lock != nullptr) {
@@ -281,44 +314,27 @@ bool save_box_photo(const uint8_t *jpeg, size_t len) {
         ESP_LOGE(TAG, "Versleutelen mislukt");
         return false;
     }
-    mkdir(kBoxDir, 0775);
+    static time_t last_second = 0;
+    static int same_second = 0;
     time_t now = time(nullptr);
-    char path[40];
-    for (int i = 0; i < 30; i++) {
-        if (now > 1700000000) {
-            snprintf(path, sizeof(path), "%s/%08lX.WPX", kBoxDir, static_cast<unsigned long>(now + i));
-        } else {
-            snprintf(path, sizeof(path), "%s/U%07lX.WPX", kBoxDir, static_cast<unsigned long>(esp_random() & 0xFFFFFFF));
-        }
-        struct stat st;
-        if (stat(path, &st) != 0) {
-            break;
-        }
+    same_second = (now == last_second) ? same_second + 1 : 0;
+    last_second = now;
+    BoxUpload item = {sealed, sealed_len, {}};
+    if (same_second == 0) {
+        snprintf(item.name, sizeof(item.name), "%08lX.WPX", static_cast<unsigned long>(now));
+    } else {
+        snprintf(item.name, sizeof(item.name), "%08lX-%d.WPX", static_cast<unsigned long>(now), same_second);
     }
-    // In stukken via intern geheugen schrijven, met korte pauzes: één grote
-    // schrijfactie uit PSRAM liet de kaart time-outen en de watchdog afgaan.
-    FILE *file = fopen(path, "wb");
-    bool ok = file != nullptr;
-    static uint8_t *chunk = nullptr;
-    constexpr size_t kChunk = 4096;
-    if (chunk == nullptr) {
-        chunk = static_cast<uint8_t *>(heap_caps_malloc(kChunk, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
+    xSemaphoreTake(box_queue_lock, portMAX_DELAY);
+    if (box_queue_count == kBoxQueue) {
+        free(box_queue[0].data);        // vol: de oudste valt weg
+        memmove(box_queue, box_queue + 1, sizeof(BoxUpload) * (kBoxQueue - 1));
+        box_queue_count--;
     }
-    ok = ok && chunk != nullptr;
-    for (size_t done = 0; ok && done < sealed_len; done += kChunk) {
-        size_t n = sealed_len - done < kChunk ? sealed_len - done : kChunk;
-        memcpy(chunk, sealed + done, n);
-        ok = fwrite(chunk, 1, n, file) == n;
-        vTaskDelay(1);
-    }
-    if (file != nullptr) {
-        fclose(file);
-    }
-    free(sealed);
-    if (ok) {
-        ESP_LOGI(TAG, "Versleutelde foto %s (%u bytes)", path + sizeof(kBoxDir), static_cast<unsigned>(sealed_len));
-    }
-    return ok;
+    box_queue[box_queue_count++] = item;
+    xSemaphoreGive(box_queue_lock);
+    ESP_LOGI(TAG, "Versleutelde foto %s (%u bytes) klaar om te versturen", item.name, static_cast<unsigned>(sealed_len));
+    return true;
 }
 
 // Foto's van één reeks, bewaard tot de camera stilstaat.
@@ -358,12 +374,6 @@ bool box_flush() {
         esp_camera_deinit();
         camera_up = false;
     }
-    // Na de beeldstroom eerst de voeding laten bekomen en trager schrijven:
-    // meteen schrijven liet de kaart time-outen (gemeten in fotostand).
-    vTaskDelay(pdMS_TO_TICKS(500));
-    if (sd_card != nullptr) {
-        sdspi_host_set_card_clk(sd_card->host.slot, 4000);
-    }
     int saved = 0;
     int empty = 0;
     for (int i = 0; i < box_pending_count; i++) {
@@ -380,120 +390,31 @@ bool box_flush() {
     }
     box_pending_count = 0;
     box_first_known = false;
-    if (sd_card != nullptr) {
-        sdspi_host_set_card_clk(sd_card->host.slot, 10000);
-    }
     ESP_LOGI(TAG, "Reeks: %d bewaard, %d zonder mens; intern vrij %u, grootste DMA-blok %u", saved, empty,
              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
              static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)));
     return saved > 0;
 }
 
-bool box_name_time(const char *name, time_t *out) {
-    if (strlen(name) != 12 || strcasecmp(name + 8, ".WPX") != 0 || name[0] == 'U' || name[0] == 'u') {
-        return false;
-    }
-    char hex[9] = {};
-    memcpy(hex, name, 8);
-    char *end = nullptr;
-    unsigned long v = strtoul(hex, &end, 16);
-    if (end == nullptr || *end != '\0') {
-        return false;
-    }
-    *out = static_cast<time_t>(v);
-    return true;
-}
-
-void prune_box_photos() {
-    sd_take();
-    time_t now = time(nullptr);
-    DIR *dir = opendir(kBoxDir);
-    if (dir == nullptr) {
-        sd_give();
-        return;
-    }
-    char path[40];
-    int removed = 0;
-    struct dirent *entry;
-    while ((entry = readdir(dir)) != nullptr) {
-        time_t taken;
-        if (now > 1700000000 && box_name_time(entry->d_name, &taken) && taken < now - kBoxKeepSec) {
-            snprintf(path, sizeof(path), "%s/%s", kBoxDir, entry->d_name);
-            if (unlink(path) == 0) {
-                removed++;
-            }
-        }
-    }
-    closedir(dir);
-
-    // Kaart bijna vol: oudste eruit tot er weer 15% vrij is.
-    uint64_t total = 0, free_bytes = 0;
-    while (esp_vfs_fat_info("/sdcard", &total, &free_bytes) == ESP_OK && total > 0 && free_bytes * 100 < total * 15) {
-        dir = opendir(kBoxDir);
-        if (dir == nullptr) {
-            break;
-        }
-        char oldest[16] = {};
-        while ((entry = readdir(dir)) != nullptr) {
-            if (strlen(entry->d_name) == 12 && (oldest[0] == '\0' || strcasecmp(entry->d_name, oldest) < 0)) {
-                strncpy(oldest, entry->d_name, sizeof(oldest) - 1);
-            }
-        }
-        closedir(dir);
-        if (oldest[0] == '\0') {
-            break;
-        }
-        snprintf(path, sizeof(path), "%s/%s", kBoxDir, oldest);
-        if (unlink(path) != 0) {
-            break;
-        }
-        removed++;
-    }
-    sd_give();
-    if (removed > 0) {
-        ESP_LOGI(TAG, "Oude foto's gewist: %d", removed);
-    }
-}
-
-// Eén versleutelde foto naar WinProx. 0 = ok, 1 = stop (niet meer gevraagd), -1 = fout.
-int upload_box_photo(const char *name, const char *key) {
-    char path[40];
-    snprintf(path, sizeof(path), "%s/%s", kBoxDir, name);
-    sd_take();
-    FILE *file = fopen(path, "rb");
-    if (file == nullptr) {
-        sd_give();
-        return -1;
-    }
-    fseek(file, 0, SEEK_END);
-    long size = ftell(file);
-    fseek(file, 0, SEEK_SET);
+// Eén versleutelde foto naar WinProx. 0 = ok, -1 = fout (later opnieuw).
+int upload_box_photo(const BoxUpload &item, const char *key) {
     static const char kBoundary[] = "----wpxbox7d3f";
     char head[256];
     int head_len = snprintf(head, sizeof(head),
                             "--%s\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\n%s\r\n"
                             "--%s\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"%s\"\r\n"
                             "Content-Type: application/octet-stream\r\n\r\n",
-                            kBoundary, name, kBoundary, name);
+                            kBoundary, item.name, kBoundary, item.name);
     char tail[40];
     int tail_len = snprintf(tail, sizeof(tail), "\r\n--%s--\r\n", kBoundary);
-    size_t total = head_len + size + tail_len;
+    size_t total = head_len + item.len + tail_len;
     uint8_t *body = static_cast<uint8_t *>(heap_caps_malloc(total, MALLOC_CAP_SPIRAM));
-    if (body == nullptr || size <= 0) {
-        fclose(file);
-        sd_give();
-        free(body);
+    if (body == nullptr) {
         return -1;
     }
     memcpy(body, head, head_len);
-    size_t got = fread(body + head_len, 1, size, file);
-    fclose(file);
-    sd_give();
-    memcpy(body + head_len + size, tail, tail_len);
-    if (got != static_cast<size_t>(size)) {
-        free(body);
-        return -1;
-    }
+    memcpy(body + head_len, item.data, item.len);
+    memcpy(body + head_len + item.len, tail, tail_len);
 
     esp_http_client_config_t config = {};
     config.url = "https://winprox.app/api/v1/cameras/box-photos";
@@ -515,62 +436,43 @@ int upload_box_photo(const char *name, const char *key) {
     int status = esp_http_client_get_status_code(client);
     esp_http_client_cleanup(client);
     free(body);
-    if (err != ESP_OK) {
-        return -1;
+    // 409/422: de server wil deze foto nooit; niet blijven proberen.
+    if (err == ESP_OK && (status == 200 || status == 201 || status == 409 || status == 422)) {
+        return 0;
     }
-    if (status == 409 || status == 401) {
-        return 1;
-    }
-    return (status == 200 || status == 201) ? 0 : -1;
+    return -1;
 }
 
-// from/until: Unix-tijd van de opvraging; 0 = geen grens. Met een periode
-// gaan alle foto's uit die periode opnieuw, anders enkel de nieuwe.
-void upload_box_photos(const char *key, time_t from, time_t until) {
-    constexpr int kMax = 200;
-    char (*names)[16] = static_cast<char (*)[16]>(heap_caps_calloc(kMax, 16, MALLOC_CAP_SPIRAM));
-    if (names == nullptr) {
-        return;
-    }
-    int count = 0;
-    sd_take();
-    DIR *dir = opendir(kBoxDir);
-    if (dir != nullptr) {
-        struct dirent *entry;
-        while ((entry = readdir(dir)) != nullptr && count < kMax) {
-            time_t taken = 0;
-            bool ranged = from > 0 || until > 0;
-            bool in_range = box_name_time(entry->d_name, &taken)
-                && (from <= 0 || taken >= from) && (until <= 0 || taken <= until);
-            if (strlen(entry->d_name) == 12
-                && (ranged ? in_range : strcasecmp(entry->d_name, box_last_sent) > 0)) {
-                strncpy(names[count++], entry->d_name, 15);
-            }
-        }
-        closedir(dir);
-    }
-    sd_give();
-    qsort(names, count, 16, [](const void *a, const void *b) {
-        return strcasecmp(static_cast<const char *>(a), static_cast<const char *>(b));
-    });
-
+// Wachtrij versturen (vanuit de kaarttaak). Stopt bij de eerste fout.
+void upload_box_queue(const char *key) {
     int sent = 0;
-    int failed = 0;
-    for (int i = 0; i < count && failed < 5; i++) {
-        int r = upload_box_photo(names[i], key);
-        if (r == 1) {
+    while (true) {
+        xSemaphoreTake(box_queue_lock, portMAX_DELAY);
+        if (box_queue_count == 0) {
+            xSemaphoreGive(box_queue_lock);
             break;
         }
-        if (r == 0) {
-            sent++;
-            strncpy(box_last_sent, names[i], sizeof(box_last_sent) - 1);
-        } else {
-            failed++;
+        BoxUpload item = box_queue[0];
+        xSemaphoreGive(box_queue_lock);
+
+        sd_take();                       // niet tijdens het herstarten van de camera
+        int r = upload_box_photo(item, key);
+        sd_give();
+        if (r != 0) {
+            ESP_LOGW(TAG, "Versturen %s mislukt, later opnieuw", item.name);
+            break;
         }
+        xSemaphoreTake(box_queue_lock, portMAX_DELAY);
+        if (box_queue_count > 0 && box_queue[0].data == item.data) {
+            free(box_queue[0].data);
+            memmove(box_queue, box_queue + 1, sizeof(BoxUpload) * (kBoxQueue - 1));
+            box_queue_count--;
+        }
+        xSemaphoreGive(box_queue_lock);
+        sent++;
     }
-    free(names);
-    if (count > 0) {
-        ESP_LOGI(TAG, "Foto's naar WinProx: %d verstuurd, %d mislukt", sent, failed);
+    if (sent > 0) {
+        ESP_LOGI(TAG, "Foto's naar WinProx: %d verstuurd", sent);
     }
 }
 
@@ -1048,6 +950,16 @@ void run(void *) {
             vTaskDelay(pdMS_TO_TICKS(50));
             continue;
         }
+        // Buiten de schermuren (bv. 's nachts, te donker): niet kijken, niet fotograferen.
+        if (box_ready && !wifi_armed && !box_in_hours()) {
+            static int64_t next_note = 0;
+            if (esp_timer_get_time() >= next_note) {
+                ESP_LOGI(TAG, "Buiten de schermuren, camera pauzeert");
+                next_note = esp_timer_get_time() + 600LL * 1000000LL;
+            }
+            vTaskDelay(pdMS_TO_TICKS(5000));
+            continue;
+        }
 
         camera_fb_t *frame = esp_camera_fb_get();
         if (frame == nullptr) {
@@ -1473,17 +1385,16 @@ void camera_heartbeat() {
     esp_err_t err = esp_http_client_perform(client);
     int status = esp_http_client_get_status_code(client);
     esp_http_client_cleanup(client);
-    ESP_LOGI(TAG, "statuscheck %d, kaart %s, fotosleutel %s, opvraging %s", status,
-             sd_ready ? "ok" : "uit", cam_has_photo_key() ? "ja" : "nee",
-             strstr(box_body, "\"pull\":\"photos\"") != nullptr ? "ja" : "nee");
+    ESP_LOGI(TAG, "statuscheck %d, fotosleutel %s, wachtrij %d", status,
+             cam_has_photo_key() ? "ja" : "nee", box_queue_count);
     if (err == ESP_OK && status == 200) {
         char photo_key[100];
         if (json_str(box_body, "photo_key", photo_key, sizeof(photo_key))) {
             cam_photo_key_set(photo_key);
         }
-        if (strstr(box_body, "\"pull\":\"photos\"") != nullptr && box_ready) {
-            upload_box_photos(key, json_num(box_body, "from"), json_num(box_body, "until"));
-        }
+        char hhmm[8];
+        box_on_from = json_str(box_body, "on_from", hhmm, sizeof(hhmm)) ? parse_hhmm(hhmm) : -1;
+        box_on_until = json_str(box_body, "on_until", hhmm, sizeof(hhmm)) ? parse_hhmm(hhmm) : -1;
     }
     memset(key, 0, sizeof(key));
     if (err == ESP_OK && status == 401) {
@@ -2055,20 +1966,28 @@ void card_task(void *) {
         }
         static bool sntp_started = false;
         if (!sntp_started) {
+            setenv("TZ", "CET-1CEST,M3.5.0,M10.5.0/3", 1);   // schermuren zijn lokale tijd
+            tzset();
             esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
             esp_sntp_setservername(0, "pool.ntp.org");
             esp_sntp_init();
             sntp_started = true;
         }
-        box_ready = sd_ready && cam_is_enrolled() && cam_has_photo_key();
+        box_ready = cam_is_enrolled() && cam_has_photo_key();
         // Nieuwe tijdelijke fotosleutel per kwartier, hier en niet in de cameratask.
         if (box_ready && !cam_seal_ready(15LL * 60 * 1000000)) {
             cam_seal_prepare();
         }
-        static int64_t next_prune = 0;
-        if (box_ready && esp_timer_get_time() >= next_prune) {
-            next_prune = esp_timer_get_time() + 3600LL * 1000000LL;
-            prune_box_photos();
+        if (box_ready && box_queue_count > 0) {
+            static char upload_key[80] = {};
+            nvs_handle_t key_handle;
+            size_t key_len = sizeof(upload_key);
+            if (nvs_open("camwifi", NVS_READONLY, &key_handle) == ESP_OK) {
+                if (nvs_get_str(key_handle, "key", upload_key, &key_len) == ESP_OK) {
+                    upload_box_queue(upload_key);
+                }
+                nvs_close(key_handle);
+            }
         }
         static int64_t next_beat = 0;
         if (cam_is_enrolled() && esp_timer_get_time() >= next_beat) {
@@ -2137,6 +2056,7 @@ void card_task(void *) {
 extern "C" void app_main(void) {
     mount_sd();
     sd_lock = xSemaphoreCreateMutex();
+    box_queue_lock = xSemaphoreCreateMutex();
     load_saved_wifi();
     cam_identity_init();
     setup_queue = xQueueCreate(4, sizeof(SetupEvent));
