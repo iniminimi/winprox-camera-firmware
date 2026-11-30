@@ -136,6 +136,7 @@ bool start_detect() {
 }
 
 bool spi_ready = false;
+sdmmc_card_t *sd_card = nullptr;   // voor de kaartsnelheid tijdens het schrijven
 
 bool mount_sd() {
     if (sd_ready) {
@@ -193,6 +194,7 @@ bool mount_sd() {
 
     uint64_t bytes = static_cast<uint64_t>(card->csd.capacity) * card->csd.sector_size;
     // Opstarten lukt het best traag; daarna mag de kaart sneller (schrijven was ~40 KB/s).
+    sd_card = card;
     if (host.max_freq_khz < 10000 && sdspi_host_set_card_clk(card->host.slot, 10000) == ESP_OK) {
         card->max_freq_khz = 10000;
     }
@@ -354,7 +356,12 @@ bool box_flush() {
     if (camera_up) {
         esp_camera_deinit();
         camera_up = false;
-        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    // Na de beeldstroom eerst de voeding laten bekomen en trager schrijven:
+    // meteen schrijven liet de kaart time-outen (gemeten in fotostand).
+    vTaskDelay(pdMS_TO_TICKS(500));
+    if (sd_card != nullptr) {
+        sdspi_host_set_card_clk(sd_card->host.slot, 4000);
     }
     int saved = 0;
     int empty = 0;
@@ -377,6 +384,9 @@ bool box_flush() {
         box_pending[i] = nullptr;
     }
     box_pending_count = 0;
+    if (sd_card != nullptr) {
+        sdspi_host_set_card_clk(sd_card->host.slot, 10000);
+    }
     ESP_LOGI(TAG, "Reeks: %d bewaard, %d zonder mens; intern vrij %u, grootste DMA-blok %u", saved, empty,
              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
              static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)));
