@@ -757,19 +757,22 @@ bool static_person(const R &found) {
     return false;
 }
 
+// Ligt de sensor op zijn zij in de doos? Dan draaien we elk beeld een kwartslag,
+// want het model kent mensen rechtop. Sinds 2026-11-30 staat de doos liggend: niet draaien.
+constexpr bool kSensorSideways = false;
+
 // Personenmodel (~0,1 s per beeld): snel genoeg voor wie voorbijloopt.
 FaceHit look_for_people(const camera_fb_t *frame) {
-    // De sensor ligt op zijn zij; het model kent mensen rechtop.
     static uint8_t *upright = nullptr;
     static size_t upright_cap = 0;
     const size_t need = static_cast<size_t>(frame->width) * frame->height * 2;
-    if (upright_cap < need) {
+    if (kSensorSideways && upright_cap < need) {
         free(upright);
         upright = static_cast<uint8_t *>(heap_caps_malloc(need, MALLOC_CAP_SPIRAM));
         upright_cap = upright != nullptr ? need : 0;
     }
     dl::image::img_t image = {};
-    if (upright != nullptr) {
+    if (kSensorSideways && upright != nullptr) {
         rotate90_cw(frame->buf, frame->width, frame->height, upright);
         image.data = upright;
         image.width = static_cast<uint16_t>(frame->height);
@@ -816,12 +819,18 @@ bool photo_has_person(const uint8_t *jpeg, size_t len, int width, int height) {
     bool person = false;
     uint8_t *up = static_cast<uint8_t *>(heap_caps_malloc(static_cast<size_t>(w) * h * 2, MALLOC_CAP_SPIRAM));
     if (up != nullptr && jpg2rgb565_bounded(jpeg, len, rgb, static_cast<size_t>(w) * h * 2, small ? JPG_SCALE_NONE : JPG_SCALE_4X)) {
-        rotate90_cw(rgb, w, h, up);
-        vTaskDelay(1);
         dl::image::img_t image = {};
-        image.data = up;
-        image.width = static_cast<uint16_t>(h);
-        image.height = static_cast<uint16_t>(w);
+        if (kSensorSideways) {
+            rotate90_cw(rgb, w, h, up);
+            image.data = up;
+            image.width = static_cast<uint16_t>(h);
+            image.height = static_cast<uint16_t>(w);
+        } else {
+            image.data = rgb;
+            image.width = static_cast<uint16_t>(w);
+            image.height = static_cast<uint16_t>(h);
+        }
+        vTaskDelay(1);
         // De bytevolgorde van de JPEG-decoder is niet zeker: eerst LE, anders BE.
         float best_le = 0.f;
         float best_be = 0.f;
