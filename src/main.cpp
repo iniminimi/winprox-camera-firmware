@@ -46,7 +46,7 @@ constexpr int kBurstGapMs = 300;
 constexpr int64_t kCooldownUs = 15 * 1000 * 1000;
 constexpr float kFaceMin = 0.50f;
 constexpr float kPersonMin = 0.50f;
-constexpr float kPhoneMin = 0.30f;      // gemeten: gsm omhoog geeft 0,3-0,5, zonder gsm nooit
+constexpr float kPhoneMin = 0.40f;      // in de doos gaf 0,30 soms een gsm zonder gsm
 constexpr int kPhonePort = 47810;      // UDP op het eigen netwerk, naar het klokscherm
 
 bool camera_up = false;
@@ -122,10 +122,18 @@ bool start_camera(pixformat_t format, framesize_t size) {
 
 bool start_detect() {
     const framesize_t sizes[] = {FRAMESIZE_QVGA, FRAMESIZE_QQVGA, FRAMESIZE_HQVGA};
-    for (framesize_t size : sizes) {
-        if (start_camera(PIXFORMAT_RGB565, size)) {
-            return true;
+    // Na een fotoreeks kan het interne geheugen even versnipperd zijn: een paar
+    // keer opnieuw proberen in plaats van de camera definitief te laten stoppen.
+    for (int attempt = 0; attempt < 5; attempt++) {
+        for (framesize_t size : sizes) {
+            if (start_camera(PIXFORMAT_RGB565, size)) {
+                return true;
+            }
         }
+        ESP_LOGW(TAG, "Lage resolutie lukt niet (poging %d), intern vrij %u, grootste blok %u", attempt + 1,
+                 static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+                 static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)));
+        vTaskDelay(pdMS_TO_TICKS(1000));
     }
     ESP_LOGE(TAG, "Lage resolutie lukt niet");
     return false;
@@ -365,9 +373,9 @@ bool box_flush() {
         box_pending[i] = nullptr;
     }
     box_pending_count = 0;
-    if (empty > 0) {
-        ESP_LOGI(TAG, "Foto's zonder mens weggegooid: %d", empty);
-    }
+    ESP_LOGI(TAG, "Reeks: %d bewaard, %d zonder mens; intern vrij %u, grootste DMA-blok %u", saved, empty,
+             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)));
     return saved > 0;
 }
 
@@ -919,10 +927,9 @@ bool upload_look(camera_fb_t *frame) {
 }
 
 void halt(const char *message) {
-    ESP_LOGE(TAG, "%s", message);
-    while (true) {
-        vTaskDelay(pdMS_TO_TICKS(2000));
-    }
+    ESP_LOGE(TAG, "%s Herstart over 5 s.", message);
+    vTaskDelay(pdMS_TO_TICKS(5000));
+    esp_restart();
 }
 
 void run(void *) {
@@ -1062,7 +1069,10 @@ void run(void *) {
             next_log = now + 1000000;
         }
 
-        if (box && hit.phone >= kPhoneMin) {
+        // Twee beelden na elkaar met een gsm: één los vals beeld toont geen QR.
+        static int phone_streak = 0;
+        phone_streak = (box && hit.phone >= kPhoneMin) ? phone_streak + 1 : 0;
+        if (phone_streak >= 2) {
             send_phone_seen();
         }
         bool seen = hit.count > 0 && hit.best >= (box ? kPersonMin : kFaceMin);
