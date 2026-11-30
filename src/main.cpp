@@ -319,9 +319,11 @@ bool save_box_photo(const uint8_t *jpeg, size_t len) {
 constexpr int kBoxPending = 3;
 uint8_t *box_pending[kBoxPending] = {};
 size_t box_pending_len[kBoxPending] = {};
+int box_pending_w[kBoxPending] = {};
+int box_pending_h[kBoxPending] = {};
 int box_pending_count = 0;
 
-bool box_keep(const uint8_t *jpeg, size_t len) {
+bool box_keep(const uint8_t *jpeg, size_t len, int width, int height) {
     if (box_pending_count >= kBoxPending) {
         return false;
     }
@@ -332,9 +334,13 @@ bool box_keep(const uint8_t *jpeg, size_t len) {
     memcpy(copy, jpeg, len);
     box_pending[box_pending_count] = copy;
     box_pending_len[box_pending_count] = len;
+    box_pending_w[box_pending_count] = width;
+    box_pending_h[box_pending_count] = height;
     box_pending_count++;
     return true;
 }
+
+bool photo_has_person(const uint8_t *jpeg, size_t len, int width, int height);
 
 // Camera uit, dan de reeks versleuteld wegschrijven.
 bool box_flush() {
@@ -347,14 +353,21 @@ bool box_flush() {
         vTaskDelay(pdMS_TO_TICKS(50));
     }
     int saved = 0;
+    int empty = 0;
     for (int i = 0; i < box_pending_count; i++) {
-        if (save_box_photo(box_pending[i], box_pending_len[i])) {
+        // Enkel foto's waarop echt een mens staat; wie al weg is, levert geen lege foto.
+        if (!photo_has_person(box_pending[i], box_pending_len[i], box_pending_w[i], box_pending_h[i])) {
+            empty++;
+        } else if (save_box_photo(box_pending[i], box_pending_len[i])) {
             saved++;
         }
         free(box_pending[i]);
         box_pending[i] = nullptr;
     }
     box_pending_count = 0;
+    if (empty > 0) {
+        ESP_LOGI(TAG, "Foto's zonder mens weggegooid: %d", empty);
+    }
     return saved > 0;
 }
 
@@ -612,7 +625,7 @@ bool deliver_jpeg(camera_fb_t *kept, bool send_over_usb, const char *upload_name
     // Camera in de doos: eerst een kopie in PSRAM. Schrijven pas als de camera
     // stilstaat; kaart en beeldstroom samen lieten de kaart time-outen.
     if (upload_name == nullptr && !send_over_usb && box_ready) {
-        return box_keep(bytes, nbytes);
+        return box_keep(bytes, nbytes, kept->width, kept->height);
     }
 
     if (upload_name != nullptr) {
@@ -763,6 +776,36 @@ FaceHit look_for_people(const camera_fb_t *frame) {
 }
 
 extern bool wifi_up;
+
+constexpr float kPhotoPersonMin = 0.45f;
+
+bool photo_has_person(const uint8_t *jpeg, size_t len, int width, int height) {
+    if (things == nullptr || width <= 0 || height <= 0) {
+        return false;
+    }
+    int w = width / 4;
+    int h = height / 4;
+    uint8_t *rgb = static_cast<uint8_t *>(heap_caps_malloc(static_cast<size_t>(w) * h * 2, MALLOC_CAP_SPIRAM));
+    if (rgb == nullptr) {
+        return false;
+    }
+    bool person = false;
+    if (jpg2rgb565_bounded(jpeg, len, rgb, static_cast<size_t>(w) * h * 2, JPG_SCALE_4X)) {
+        dl::image::img_t image = {};
+        image.data = rgb;
+        image.width = static_cast<uint16_t>(w);
+        image.height = static_cast<uint16_t>(h);
+        image.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB565LE;
+        for (const auto &thing : things->run(image)) {
+            if (thing.category == 0 && thing.score >= kPhotoPersonMin) {
+                person = true;
+                break;
+            }
+        }
+    }
+    free(rgb);
+    return person;
+}
 
 // "Gsm gezien": UDP-broadcast op het eigen netwerk. Het scherm toont dan de QR,
 // zoals bij een tik, en reageert alleen op zijn eigen camera-ID.
