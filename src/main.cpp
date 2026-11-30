@@ -243,6 +243,22 @@ constexpr char kBoxDir[] = "/sdcard/wpx";
 constexpr time_t kBoxKeepSec = 30 * 24 * 3600;
 volatile bool box_ready = false;      // ingeschreven + fotosleutel + kaart
 volatile bool box_pull = false;       // WinProx vraagt de foto's
+// De kaart en het herstarten van de camera mogen niet tegelijk: een kaartlezing
+// terwijl de camera opnieuw start, laat de kaart time-outen tot de stroom eraf gaat.
+SemaphoreHandle_t sd_lock = nullptr;
+char box_last_sent[16] = "";          // hoogste naam die WinProx al kreeg
+
+void sd_take() {
+    if (sd_lock != nullptr) {
+        xSemaphoreTake(sd_lock, portMAX_DELAY);
+    }
+}
+
+void sd_give() {
+    if (sd_lock != nullptr) {
+        xSemaphoreGive(sd_lock);
+    }
+}
 
 bool save_box_photo(const uint8_t *jpeg, size_t len) {
     size_t sealed_len = 0;
@@ -307,9 +323,11 @@ bool box_name_time(const char *name, time_t *out) {
 }
 
 void prune_box_photos() {
+    sd_take();
     time_t now = time(nullptr);
     DIR *dir = opendir(kBoxDir);
     if (dir == nullptr) {
+        sd_give();
         return;
     }
     char path[40];
@@ -349,6 +367,7 @@ void prune_box_photos() {
         }
         removed++;
     }
+    sd_give();
     if (removed > 0) {
         ESP_LOGI(TAG, "Oude foto's gewist: %d", removed);
     }
@@ -358,8 +377,10 @@ void prune_box_photos() {
 int upload_box_photo(const char *name, const char *key) {
     char path[40];
     snprintf(path, sizeof(path), "%s/%s", kBoxDir, name);
+    sd_take();
     FILE *file = fopen(path, "rb");
     if (file == nullptr) {
+        sd_give();
         return -1;
     }
     fseek(file, 0, SEEK_END);
@@ -378,12 +399,14 @@ int upload_box_photo(const char *name, const char *key) {
     uint8_t *body = static_cast<uint8_t *>(heap_caps_malloc(total, MALLOC_CAP_SPIRAM));
     if (body == nullptr || size <= 0) {
         fclose(file);
+        sd_give();
         free(body);
         return -1;
     }
     memcpy(body, head, head_len);
     size_t got = fread(body + head_len, 1, size, file);
     fclose(file);
+    sd_give();
     memcpy(body + head_len + size, tail, tail_len);
     if (got != static_cast<size_t>(size)) {
         free(body);
@@ -420,29 +443,46 @@ int upload_box_photo(const char *name, const char *key) {
 }
 
 void upload_box_photos(const char *key) {
-    DIR *dir = opendir(kBoxDir);
-    if (dir == nullptr) {
+    constexpr int kMax = 200;
+    char (*names)[16] = static_cast<char (*)[16]>(heap_caps_calloc(kMax, 16, MALLOC_CAP_SPIRAM));
+    if (names == nullptr) {
         return;
     }
+    int count = 0;
+    sd_take();
+    DIR *dir = opendir(kBoxDir);
+    if (dir != nullptr) {
+        struct dirent *entry;
+        while ((entry = readdir(dir)) != nullptr && count < kMax) {
+            if (strlen(entry->d_name) == 12 && strcasecmp(entry->d_name, box_last_sent) > 0) {
+                strncpy(names[count++], entry->d_name, 15);
+            }
+        }
+        closedir(dir);
+    }
+    sd_give();
+    qsort(names, count, 16, [](const void *a, const void *b) {
+        return strcasecmp(static_cast<const char *>(a), static_cast<const char *>(b));
+    });
+
     int sent = 0;
     int failed = 0;
-    struct dirent *entry;
-    while ((entry = readdir(dir)) != nullptr && failed < 5) {
-        if (strlen(entry->d_name) != 12) {
-            continue;
-        }
-        int r = upload_box_photo(entry->d_name, key);
+    for (int i = 0; i < count && failed < 5; i++) {
+        int r = upload_box_photo(names[i], key);
         if (r == 1) {
             break;
         }
         if (r == 0) {
             sent++;
+            strncpy(box_last_sent, names[i], sizeof(box_last_sent) - 1);
         } else {
             failed++;
         }
     }
-    closedir(dir);
-    ESP_LOGI(TAG, "Foto's naar WinProx: %d verstuurd, %d mislukt", sent, failed);
+    free(names);
+    if (count > 0) {
+        ESP_LOGI(TAG, "Foto's naar WinProx: %d verstuurd, %d mislukt", sent, failed);
+    }
 }
 
 // Plat, USB-kabel naar links: het hoofd staat rechts. 90° tegen de klok zet het bovenaan.
@@ -861,6 +901,7 @@ void run(void *) {
         if (seen && now >= cooldown_until) {
             ESP_LOGI(TAG, "Gezicht gezien, score %.2f", hit.best);
             bool saved = false;
+            sd_take();
             if (box_ready && !wifi_armed) {
                 saved = take_photo(false, kBurstPhotos);
             } else if (wifi_armed) {
@@ -883,7 +924,9 @@ void run(void *) {
                     fflush(stdout);
                 }
             }
-            if (!start_detect()) {
+            bool back = start_detect();
+            sd_give();
+            if (!back) {
                 halt("Stop. Lage resolutie komt niet terug.");
             }
             cooldown_until = esp_timer_get_time() + (saved ? kCooldownUs : 3 * 1000 * 1000);
@@ -1866,6 +1909,7 @@ void card_task(void *) {
 
 extern "C" void app_main(void) {
     mount_sd();
+    sd_lock = xSemaphoreCreateMutex();
     load_saved_wifi();
     cam_identity_init();
     setup_queue = xQueueCreate(4, sizeof(SetupEvent));
