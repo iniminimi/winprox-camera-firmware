@@ -188,7 +188,11 @@ bool mount_sd() {
     }
 
     uint64_t bytes = static_cast<uint64_t>(card->csd.capacity) * card->csd.sector_size;
-    ESP_LOGI(TAG, "Kaart klaar, %u MB", static_cast<unsigned>(bytes / (1024 * 1024)));
+    // Opstarten lukt het best traag; daarna mag de kaart sneller (schrijven was ~40 KB/s).
+    if (host.max_freq_khz < 10000 && sdspi_host_set_card_clk(card->host.slot, 10000) == ESP_OK) {
+        card->max_freq_khz = 10000;
+    }
+    ESP_LOGI(TAG, "Kaart klaar, %u MB, %d kHz", static_cast<unsigned>(bytes / (1024 * 1024)), card->max_freq_khz);
     int photos = 0;
     DIR *dir = opendir("/sdcard");
     if (dir != nullptr) {
@@ -697,7 +701,8 @@ bool take_photo(bool send_over_usb, int count, const char * const *upload_names 
         }
         misses = 0;
         got++;
-        if (got < 8) {
+        // Opwarmbeelden voor belichting; in de doos volstaan er minder (sneller terug).
+        if (got < (box_ready ? 4 : 8)) {
             esp_camera_fb_return(frame);
             vTaskDelay(pdMS_TO_TICKS(60));
             continue;
