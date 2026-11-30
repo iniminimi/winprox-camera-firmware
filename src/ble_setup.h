@@ -38,6 +38,9 @@ bool cam_has_photo_key(void);
 // "WPX1" | tijdelijke sleutel (65) | iv (12) | tag (16) | AES-256-GCM(jpeg).
 // Alleen WinProx kan dit openen. Geeft een buffer in PSRAM terug (free()).
 uint8_t *cam_seal_photo(const uint8_t *jpeg, size_t len, size_t *out_len);
+// Maakt de tijdelijke sleutel voor de volgende reeks op voorhand (traag).
+bool cam_seal_prepare(void);
+bool cam_seal_ready(int64_t max_age_us);
 
 void ble_setup_start(ble_setup_wifi_cb on_wifi, ble_setup_ticket_cb on_ticket);
 void ble_setup_status(const char *status);

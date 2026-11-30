@@ -4,6 +4,8 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
 #include "esp_random.h"
 #include "host/ble_hs.h"
 #include "host/util/util.h"
@@ -246,17 +248,18 @@ bool cam_has_photo_key(void)
     return load_photo_key();
 }
 
-uint8_t *cam_seal_photo(const uint8_t *jpeg, size_t len, size_t *out_len)
+// Tijdelijke sleutel voor een reeks foto's. ECDH is traag (seconden met mbedTLS
+// in PSRAM); de kaarttaak maakt hem op voorhand, de cameratask gebruikt hem.
+static uint8_t s_eph_pub[kPubLen];
+static uint8_t s_eph_key[32];
+static int64_t s_eph_made = 0;      // esp_timer-tijd, 0 = geen
+static portMUX_TYPE s_eph_lock = portMUX_INITIALIZER_UNLOCKED;
+
+bool cam_seal_prepare(void)
 {
     if (!load_photo_key()) {
-        return nullptr;
+        return false;
     }
-    const size_t header = 4 + kPubLen + kIvLen + kTagLen;
-    uint8_t *out = static_cast<uint8_t *>(heap_caps_malloc(header + len, MALLOC_CAP_SPIRAM));
-    if (out == nullptr) {
-        return nullptr;
-    }
-
     mbedtls_ecp_group grp;
     mbedtls_mpi d, z;
     mbedtls_ecp_point q, server;
@@ -265,12 +268,13 @@ uint8_t *cam_seal_photo(const uint8_t *jpeg, size_t len, size_t *out_len)
     mbedtls_mpi_init(&z);
     mbedtls_ecp_point_init(&q);
     mbedtls_ecp_point_init(&server);
+    uint8_t pub[kPubLen];
     uint8_t shared[32 + 12];
     uint8_t key[32];
     size_t olen = 0;
     bool ok = mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_SECP256R1) == 0
         && mbedtls_ecp_gen_keypair(&grp, &d, &q, rng, nullptr) == 0
-        && mbedtls_ecp_point_write_binary(&grp, &q, MBEDTLS_ECP_PF_UNCOMPRESSED, &olen, out + 4, kPubLen) == 0
+        && mbedtls_ecp_point_write_binary(&grp, &q, MBEDTLS_ECP_PF_UNCOMPRESSED, &olen, pub, kPubLen) == 0
         && olen == kPubLen
         && mbedtls_ecp_point_read_binary(&grp, &server, s_photo_key, kPubLen) == 0
         && mbedtls_ecdh_compute_shared(&grp, &z, &server, &d, rng, nullptr) == 0
@@ -280,23 +284,53 @@ uint8_t *cam_seal_photo(const uint8_t *jpeg, size_t len, size_t *out_len)
     mbedtls_mpi_free(&z);
     mbedtls_mpi_free(&d);
     mbedtls_ecp_group_free(&grp);
-
     if (ok) {
         memcpy(shared + 32, "wpx-photo-v1", 12);
         mbedtls_sha256(shared, sizeof(shared), key, 0);
-        memcpy(out, "WPX1", 4);
-        uint8_t *iv = out + 4 + kPubLen;
-        uint8_t *tag = iv + kIvLen;
-        esp_fill_random(iv, kIvLen);
-        mbedtls_gcm_context gcm;
-        mbedtls_gcm_init(&gcm);
-        ok = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, key, 256) == 0
-            && mbedtls_gcm_crypt_and_tag(&gcm, MBEDTLS_GCM_ENCRYPT, len, iv, kIvLen,
-                                         reinterpret_cast<const unsigned char *>("WPX1"), 4,
-                                         jpeg, out + header, kTagLen, tag) == 0;
-        mbedtls_gcm_free(&gcm);
+        portENTER_CRITICAL(&s_eph_lock);
+        memcpy(s_eph_pub, pub, kPubLen);
+        memcpy(s_eph_key, key, sizeof(key));
+        s_eph_made = esp_timer_get_time();
+        portEXIT_CRITICAL(&s_eph_lock);
     }
     memset(shared, 0, sizeof(shared));
+    memset(key, 0, sizeof(key));
+    return ok;
+}
+
+bool cam_seal_ready(int64_t max_age_us)
+{
+    return s_eph_made != 0 && esp_timer_get_time() - s_eph_made < max_age_us;
+}
+
+uint8_t *cam_seal_photo(const uint8_t *jpeg, size_t len, size_t *out_len)
+{
+    if (s_eph_made == 0 && !cam_seal_prepare()) {
+        return nullptr;
+    }
+    const size_t header = 4 + kPubLen + kIvLen + kTagLen;
+    uint8_t *out = static_cast<uint8_t *>(heap_caps_malloc(header + len, MALLOC_CAP_SPIRAM));
+    if (out == nullptr) {
+        return nullptr;
+    }
+    uint8_t key[32];
+    portENTER_CRITICAL(&s_eph_lock);
+    memcpy(out + 4, s_eph_pub, kPubLen);
+    memcpy(key, s_eph_key, sizeof(key));
+    portEXIT_CRITICAL(&s_eph_lock);
+
+    // Elke foto een eigen willekeurige IV; dezelfde tijdelijke sleutel binnen een reeks.
+    memcpy(out, "WPX1", 4);
+    uint8_t *iv = out + 4 + kPubLen;
+    uint8_t *tag = iv + kIvLen;
+    esp_fill_random(iv, kIvLen);
+    mbedtls_gcm_context gcm;
+    mbedtls_gcm_init(&gcm);
+    bool ok = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, key, 256) == 0
+        && mbedtls_gcm_crypt_and_tag(&gcm, MBEDTLS_GCM_ENCRYPT, len, iv, kIvLen,
+                                     reinterpret_cast<const unsigned char *>("WPX1"), 4,
+                                     jpeg, out + header, kTagLen, tag) == 0;
+    mbedtls_gcm_free(&gcm);
     memset(key, 0, sizeof(key));
     if (!ok) {
         free(out);

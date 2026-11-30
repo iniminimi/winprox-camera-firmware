@@ -1556,6 +1556,30 @@ void handle_wifi_line(char *line) {
         start_pair(line + 5);
         return;
     }
+    if (strcmp(line, "SDTEST") == 0) {
+        // 100 KB in stukken van 4 KB, zonder camera of versleuteling.
+        sd_take();
+        static uint8_t buf[4096];
+        memset(buf, 0xA5, sizeof(buf));
+        int64_t t0 = esp_timer_get_time();
+        FILE *f = fopen("/sdcard/sdtest.bin", "wb");
+        int written = 0;
+        for (int i = 0; f != nullptr && i < 25; i++) {
+            if (fwrite(buf, 1, sizeof(buf), f) != sizeof(buf)) {
+                break;
+            }
+            written += sizeof(buf);
+            vTaskDelay(1);
+        }
+        if (f != nullptr) {
+            fclose(f);
+        }
+        unlink("/sdcard/sdtest.bin");
+        sd_give();
+        printf("SDTEST %d bytes in %lld ms\n", written, (esp_timer_get_time() - t0) / 1000);
+        fflush(stdout);
+        return;
+    }
     if (strcmp(line, "RESET") == 0) {
         // Installatie opnieuw: wifi, sleutel, gepind scherm en inschrijving weg.
         // Het eigen sleutelpaar blijft, zodat WinProx dezelfde camera herkent.
@@ -1883,6 +1907,10 @@ void card_task(void *) {
             sntp_started = true;
         }
         box_ready = sd_ready && cam_is_enrolled() && cam_has_photo_key();
+        // Nieuwe tijdelijke fotosleutel per kwartier, hier en niet in de cameratask.
+        if (box_ready && !cam_seal_ready(15LL * 60 * 1000000)) {
+            cam_seal_prepare();
+        }
         static int64_t next_prune = 0;
         if (box_ready && esp_timer_get_time() >= next_prune) {
             next_prune = esp_timer_get_time() + 3600LL * 1000000LL;
