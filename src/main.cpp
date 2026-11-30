@@ -861,6 +861,101 @@ bool photo_has_person(const uint8_t *jpeg, size_t len, int width, int height) {
     return person;
 }
 
+// ---------- camera in de doos: kijken in fotostand ----------
+// De camera blijft in JPEG 1024x768. Elk beeld wordt verkleind gedecodeerd,
+// rechtop gedraaid en door het personenmodel gehaald. Het beeld waarop iemand
+// herkend wordt, is meteen de eerste foto: geen omschakeltijd, dus ook wie
+// voorbijloopt staat erop. De kaart wordt pas beschreven als de camera stilstaat.
+
+bool box_cam = false;
+int box_warm = 0;
+int64_t box_cooldown = 0;
+int64_t box_next_log = 0;
+
+float person_score_jpeg(const uint8_t *jpeg, size_t len, int width, int height) {
+    static uint8_t *rgb = nullptr;
+    static uint8_t *up = nullptr;
+    static size_t cap = 0;
+    int w = width / 4;
+    int h = height / 4;
+    size_t need = static_cast<size_t>(w) * h * 2;
+    if (cap < need) {
+        free(rgb);
+        free(up);
+        rgb = static_cast<uint8_t *>(heap_caps_malloc(need, MALLOC_CAP_SPIRAM));
+        up = static_cast<uint8_t *>(heap_caps_malloc(need, MALLOC_CAP_SPIRAM));
+        cap = (rgb != nullptr && up != nullptr) ? need : 0;
+    }
+    if (cap == 0 || !jpg2rgb565_bounded(jpeg, len, rgb, need, JPG_SCALE_4X)) {
+        return 0.f;
+    }
+    rotate90_cw(rgb, w, h, up);
+    dl::image::img_t image = {};
+    image.data = up;
+    image.width = static_cast<uint16_t>(h);
+    image.height = static_cast<uint16_t>(w);
+    image.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB565LE;
+    float best = 0.f;
+    for (const auto &found : people->run(image)) {
+        if (found.score > best) {
+            best = found.score;
+        }
+    }
+    return best;
+}
+
+void box_step() {
+    if (!box_cam) {
+        if (!start_camera(PIXFORMAT_JPEG, FRAMESIZE_XGA)) {
+            ESP_LOGW(TAG, "Fotostand start niet");
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            return;
+        }
+        box_cam = true;
+        box_warm = 4;
+    }
+    camera_fb_t *fb = esp_camera_fb_get();
+    if (fb == nullptr) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+        return;
+    }
+    if (box_warm > 0 || fb->len < 100 || fb->buf[0] != 0xFF || fb->buf[1] != 0xD8) {
+        box_warm = box_warm > 0 ? box_warm - 1 : 0;
+        esp_camera_fb_return(fb);
+        return;
+    }
+    float score = person_score_jpeg(fb->buf, fb->len, fb->width, fb->height);
+    int64_t now = esp_timer_get_time();
+    if (now >= box_next_log) {
+        ESP_LOGI(TAG, "personen score %.2f", score);
+        box_next_log = now + 1000000;
+    }
+    if (score < kPersonMin || now < box_cooldown) {
+        esp_camera_fb_return(fb);
+        vTaskDelay(1);
+        return;
+    }
+
+    ESP_LOGI(TAG, "Mens gezien, score %.2f", score);
+    sd_take();
+    box_keep(fb->buf, fb->len, fb->width, fb->height);
+    esp_camera_fb_return(fb);
+    for (int i = 1; i < kBurstPhotos; i++) {
+        vTaskDelay(pdMS_TO_TICKS(kBurstGapMs));
+        camera_fb_t *next = esp_camera_fb_get();
+        if (next != nullptr) {
+            if (next->len > 100 && next->buf[0] == 0xFF && next->buf[1] == 0xD8) {
+                box_keep(next->buf, next->len, next->width, next->height);
+            }
+            esp_camera_fb_return(next);
+        }
+    }
+    box_flush();             // zet de camera uit en schrijft versleuteld weg
+    box_cam = false;         // volgende stap start de fotostand opnieuw
+    sd_give();
+    box_cooldown = esp_timer_get_time() + kCooldownUs;
+}
+
 FaceHit look_for_faces(const camera_fb_t *frame) {
     dl::image::img_t image = {};
     image.data = frame->buf;
@@ -1038,6 +1133,17 @@ void run(void *) {
             continue;
         }
 
+        // Camera in de doos: eigen lus in fotostand (zie box_step).
+        if (box_ready && !wifi_armed) {
+            box_step();
+            continue;
+        }
+        if (box_cam) {
+            box_cam = false;
+            if (!start_detect()) {
+                halt("Stop. Lage resolutie komt niet terug.");
+            }
+        }
         if (!armed && !box_ready) {
             vTaskDelay(pdMS_TO_TICKS(50));
             continue;
