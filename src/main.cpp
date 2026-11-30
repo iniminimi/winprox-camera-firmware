@@ -354,6 +354,8 @@ bool box_keep(const uint8_t *jpeg, size_t len, int width, int height) {
         return false;
     }
     memcpy(copy, jpeg, len);
+    ESP_LOGI(TAG, "foto %dx%d, %u bytes, einde %02X%02X", width, height, static_cast<unsigned>(len),
+             len > 2 ? jpeg[len - 2] : 0, len > 2 ? jpeg[len - 1] : 0);
     box_pending[box_pending_count] = copy;
     box_pending_len[box_pending_count] = len;
     box_pending_w[box_pending_count] = width;
@@ -628,8 +630,8 @@ bool take_photo(bool send_over_usb, int count, const char * const *upload_names 
     }
 
     // In de doos: 1600x1200 voor herkenbare gezichten; anders zoals vroeger.
-    // 1600x1200 gaf op deze camera kapotte JPEG's ("NO-SOI"); 1024x768 is betrouwbaar.
-    const framesize_t box_sizes[] = {FRAMESIZE_XGA, FRAMESIZE_SVGA, FRAMESIZE_SXGA, FRAMESIZE_UXGA};
+    // 1600x1200 werkt nu de SD-kaart weg is (gemeten 2026-11-30: 160-180 KB, geldige JPEG).
+    const framesize_t box_sizes[] = {FRAMESIZE_UXGA, FRAMESIZE_SXGA, FRAMESIZE_XGA, FRAMESIZE_SVGA};
     const framesize_t test_sizes[] = {FRAMESIZE_XGA, FRAMESIZE_SVGA, FRAMESIZE_SXGA, FRAMESIZE_UXGA};
     const framesize_t *sizes = box_ready ? box_sizes : test_sizes;
     framesize_t used = FRAMESIZE_INVALID;
@@ -841,6 +843,8 @@ bool photo_has_person(const uint8_t *jpeg, size_t len, int width, int height) {
         }
         person = best_le >= kPhotoPersonMin || best_be >= kPhotoPersonMin;
         ESP_LOGI(TAG, "controle foto: persoon LE %.2f BE %.2f", best_le, best_be);
+    } else {
+        ESP_LOGW(TAG, "controle foto: JPEG %dx%d niet te lezen", width, height);
     }
     free(up);
     free(rgb);
