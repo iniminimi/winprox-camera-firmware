@@ -44,7 +44,7 @@ constexpr int kBurstPhotos = 2;
 constexpr int kBurstGapMs = 300;
 constexpr int64_t kCooldownUs = 15 * 1000 * 1000;
 constexpr float kFaceMin = 0.50f;
-constexpr float kPersonMin = 0.50f;
+constexpr float kPersonMin = 0.70f;     // echte mensen gaven 0,72-0,91; handen en lampen lager
 
 bool camera_up = false;
 bool sd_ready = false;
@@ -344,7 +344,6 @@ size_t box_pending_len[kBoxPending] = {};
 int box_pending_w[kBoxPending] = {};
 int box_pending_h[kBoxPending] = {};
 int box_pending_count = 0;
-bool box_first_known = false;   // foto 0 is het herkenningsbeeld zelf
 
 bool box_keep(const uint8_t *jpeg, size_t len, int width, int height) {
     if (box_pending_count >= kBoxPending) {
@@ -378,8 +377,8 @@ bool box_flush() {
     int empty = 0;
     for (int i = 0; i < box_pending_count; i++) {
         // Enkel foto's waarop echt een mens staat; wie al weg is, levert geen lege foto.
-        bool ok = (i == 0 && box_first_known)
-            || photo_has_person(box_pending[i], box_pending_len[i], box_pending_w[i], box_pending_h[i]);
+        // Elke foto apart nakijken, ook het herkenningsbeeld.
+        bool ok = photo_has_person(box_pending[i], box_pending_len[i], box_pending_w[i], box_pending_h[i]);
         if (!ok) {
             empty++;
         } else if (save_box_photo(box_pending[i], box_pending_len[i])) {
@@ -389,7 +388,6 @@ bool box_flush() {
         box_pending[i] = nullptr;
     }
     box_pending_count = 0;
-    box_first_known = false;
     ESP_LOGI(TAG, "Reeks: %d bewaard, %d zonder mens; intern vrij %u, grootste DMA-blok %u", saved, empty,
              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
              static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)));
@@ -721,21 +719,23 @@ FaceHit look_for_people(const camera_fb_t *frame) {
     return hit;
 }
 
-constexpr float kPhotoPersonMin = 0.45f;
+constexpr float kPhotoPersonMin = 0.60f;
 
 bool photo_has_person(const uint8_t *jpeg, size_t len, int width, int height) {
     if (people == nullptr || width <= 0 || height <= 0) {
         return false;
     }
-    int w = width / 4;
-    int h = height / 4;
+    // Kleine foto (herkenningsbeeld 320x240) niet verkleinen, grote op 1/4.
+    const bool small = width <= 640;
+    int w = small ? width : width / 4;
+    int h = small ? height : height / 4;
     uint8_t *rgb = static_cast<uint8_t *>(heap_caps_malloc(static_cast<size_t>(w) * h * 2, MALLOC_CAP_SPIRAM));
     if (rgb == nullptr) {
         return false;
     }
     bool person = false;
     uint8_t *up = static_cast<uint8_t *>(heap_caps_malloc(static_cast<size_t>(w) * h * 2, MALLOC_CAP_SPIRAM));
-    if (up != nullptr && jpg2rgb565_bounded(jpeg, len, rgb, static_cast<size_t>(w) * h * 2, JPG_SCALE_4X)) {
+    if (up != nullptr && jpg2rgb565_bounded(jpeg, len, rgb, static_cast<size_t>(w) * h * 2, small ? JPG_SCALE_NONE : JPG_SCALE_4X)) {
         rotate90_cw(rgb, w, h, up);
         vTaskDelay(1);
         dl::image::img_t image = {};
@@ -978,7 +978,6 @@ void run(void *) {
             size_t jpg_len = 0;
             if (frame2jpg(frame, 85, &jpg, &jpg_len) && jpg != nullptr) {
                 box_keep(jpg, jpg_len, frame->width, frame->height);
-                box_first_known = true;
             }
             free(jpg);
         }
