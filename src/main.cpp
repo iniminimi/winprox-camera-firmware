@@ -79,7 +79,7 @@ camera_config_t base_config() {
     config.xclk_freq_hz = 20000000;
     config.ledc_timer = LEDC_TIMER_0;
     config.ledc_channel = LEDC_CHANNEL_0;
-    config.jpeg_quality = 8;    // lager = scherper; 8 geeft meer detail (~40% groter)
+    config.jpeg_quality = 4;    // lager = scherper
     config.fb_count = 1;
     config.fb_location = CAMERA_FB_IN_PSRAM;
     config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
