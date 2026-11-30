@@ -1155,7 +1155,7 @@ void run(void *) {
 
         int64_t now = esp_timer_get_time();
         if (now >= next_log) {
-            ESP_LOGI(TAG, "%s %d score %.2f", box ? "personen" : "gezichten", hit.count, hit.best);
+            ESP_LOGI(TAG, "%s %d score %.2f gsm %.2f", box ? "personen" : "gezichten", hit.count, hit.best, hit.phone);
             next_log = now + 1000000;
         }
 
