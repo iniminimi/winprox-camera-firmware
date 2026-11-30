@@ -698,6 +698,64 @@ bool real_person(const R &found, int width, int height) {
     return !all_edges;
 }
 
+// Iets dat lang op dezelfde plek als "persoon" gezien wordt (kast, lamp, jas aan
+// de muur), is geen voorbijganger. Elke doos wordt onthouden; wie al vaak op
+// dezelfde plek stond, telt niet meer. Een echte mens is al gefotografeerd voor
+// hij zo lang stilstaat.
+struct StaticBox {
+    int box[4];
+    int hits;
+    int64_t last;
+};
+constexpr int kStaticSlots = 8;
+constexpr int kStaticHits = 6;                       // ~2 s op dezelfde plek
+constexpr int64_t kStaticForget = 120LL * 1000000LL;  // 2 min niet meer gezien: vergeten
+StaticBox static_boxes[kStaticSlots] = {};
+
+float box_overlap(const int *a, const int *b) {
+    const int x1 = a[0] > b[0] ? a[0] : b[0];
+    const int y1 = a[1] > b[1] ? a[1] : b[1];
+    const int x2 = a[2] < b[2] ? a[2] : b[2];
+    const int y2 = a[3] < b[3] ? a[3] : b[3];
+    if (x2 <= x1 || y2 <= y1) {
+        return 0.f;
+    }
+    const float inter = static_cast<float>(x2 - x1) * (y2 - y1);
+    const float area_a = static_cast<float>(a[2] - a[0]) * (a[3] - a[1]);
+    const float area_b = static_cast<float>(b[2] - b[0]) * (b[3] - b[1]);
+    return inter / (area_a + area_b - inter);
+}
+
+// Onthoudt de doos en zegt of ze al lang op dezelfde plek staat.
+template <typename R>
+bool static_person(const R &found) {
+    const int box[4] = {found.box[0], found.box[1], found.box[2], found.box[3]};
+    const int64_t now = esp_timer_get_time();
+    int oldest = 0;
+    for (int i = 0; i < kStaticSlots; i++) {
+        StaticBox &slot = static_boxes[i];
+        if (slot.hits > 0 && now - slot.last > kStaticForget) {
+            slot.hits = 0;
+        }
+        if (slot.hits > 0 && box_overlap(slot.box, box) >= 0.8f) {
+            const bool was_static = slot.hits >= kStaticHits;
+            slot.hits++;
+            slot.last = now;
+            return was_static;
+        }
+        // Vrije plek of de langst niet geziene doos wordt vervangen.
+        const StaticBox &best = static_boxes[oldest];
+        if (best.hits != 0 && (slot.hits == 0 || slot.last < best.last)) {
+            oldest = i;
+        }
+    }
+    StaticBox &slot = static_boxes[oldest];
+    memcpy(slot.box, box, sizeof(box));
+    slot.hits = 1;
+    slot.last = now;
+    return false;
+}
+
 // Personenmodel (~0,1 s per beeld): snel genoeg voor wie voorbijloopt.
 FaceHit look_for_people(const camera_fb_t *frame) {
     // De sensor ligt op zijn zij; het model kent mensen rechtop.
@@ -725,6 +783,10 @@ FaceHit look_for_people(const camera_fb_t *frame) {
     FaceHit hit = {0, 0.f};
     for (const auto &person : people->run(image)) {
         if (!real_person(person, image.width, image.height)) {
+            continue;
+        }
+        if (static_person(person)) {
+            ESP_LOGI(TAG, "vast %.2f %d,%d %d,%d", person.score, person.box[0], person.box[1], person.box[2], person.box[3]);
             continue;
         }
         hit.count++;
