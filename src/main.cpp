@@ -46,7 +46,7 @@ constexpr int kBurstGapMs = 300;
 constexpr int64_t kCooldownUs = 15 * 1000 * 1000;
 constexpr float kFaceMin = 0.50f;
 constexpr float kPersonMin = 0.50f;
-constexpr float kPhoneMin = 0.40f;      // in de doos gaf 0,30 soms een gsm zonder gsm
+constexpr float kPhoneMin = 0.30f;      // gemeten in de doos: gsm omhoog 0,32-0,38; vals alarm alleen zonder mens
 constexpr int kPhonePort = 47810;      // UDP op het eigen netwerk, naar het klokscherm
 
 bool camera_up = false;
@@ -365,7 +365,15 @@ bool box_flush() {
     int empty = 0;
     for (int i = 0; i < box_pending_count; i++) {
         // Enkel foto's waarop echt een mens staat; wie al weg is, levert geen lege foto.
-        if (!photo_has_person(box_pending[i], box_pending_len[i], box_pending_w[i], box_pending_h[i])) {
+        // Eerste foto nakijken; toont die een mens, dan zijn de volgende (binnen 2 s) ook goed.
+        // Zo blijft de reeks kort en kijkt de camera sneller weer naar een gsm.
+        static bool first_ok = false;
+        bool ok = (i > 0 && first_ok)
+            || photo_has_person(box_pending[i], box_pending_len[i], box_pending_w[i], box_pending_h[i]);
+        if (i == 0) {
+            first_ok = ok;
+        }
+        if (!ok) {
             empty++;
         } else if (save_box_photo(box_pending[i], box_pending_len[i])) {
             saved++;
@@ -1162,7 +1170,7 @@ void run(void *) {
         // Twee beelden na elkaar met een gsm: één los vals beeld toont geen QR.
         static int phone_streak = 0;
         phone_streak = (box && hit.phone >= kPhoneMin && hit.count > 0) ? phone_streak + 1 : 0;  // gsm zonder mens erbij = vals
-        if (phone_streak >= 2) {
+        if (phone_streak >= 1) {
             send_phone_seen();
         }
         bool seen = hit.count > 0 && hit.best >= (box ? kPersonMin : kFaceMin);
