@@ -87,6 +87,10 @@ camera_config_t base_config() {
     return config;
 }
 
+// De doos ligt met de lens op zijn kop: de sensor draait elk beeld 180 graden
+// (verticaal én horizontaal spiegelen), zodat foto's en herkenning rechtop zijn.
+constexpr bool kSensorUpsideDown = true;
+
 bool start_camera(pixformat_t format, framesize_t size) {
     static bool pins_ready = false;
     if (!pins_ready) {
@@ -112,6 +116,16 @@ bool start_camera(pixformat_t format, framesize_t size) {
     sensor_t *sensor = esp_camera_sensor_get();
     if (sensor != nullptr) {
         ESP_LOGI(TAG, "Sensor pid 0x%04x", sensor->id.PID);
+        if (kSensorUpsideDown) {
+            static int base_vflip = -1;
+            static int base_hmirror = -1;
+            if (base_vflip < 0) {
+                base_vflip = sensor->status.vflip;
+                base_hmirror = sensor->status.hmirror;
+            }
+            sensor->set_vflip(sensor, base_vflip ? 0 : 1);
+            sensor->set_hmirror(sensor, base_hmirror ? 0 : 1);
+        }
     }
     return true;
 }
