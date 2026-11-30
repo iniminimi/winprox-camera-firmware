@@ -79,7 +79,7 @@ camera_config_t base_config() {
     config.xclk_freq_hz = 20000000;
     config.ledc_timer = LEDC_TIMER_0;
     config.ledc_channel = LEDC_CHANNEL_0;
-    config.jpeg_quality = 4;    // lager = scherper
+    config.jpeg_quality = 6;    // lager = scherper; 6 bij 1024x768 is goed genoeg (dominique)
     config.fb_count = 1;
     config.fb_location = CAMERA_FB_IN_PSRAM;
     config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
@@ -285,7 +285,7 @@ int parse_hhmm(const char *text) {
 }
 SemaphoreHandle_t sd_lock = nullptr;  // camera herstarten en uploaden niet tegelijk
 
-constexpr int kBoxQueue = 12;   // ~300 KB per foto: hooguit ~3,5 MB PSRAM als het net wegvalt
+constexpr int kBoxQueue = 30;   // ~60 KB per foto: hooguit ~2 MB PSRAM als het net wegvalt
 struct BoxUpload {
     uint8_t *data;
     size_t len;
@@ -629,9 +629,8 @@ bool take_photo(bool send_over_usb, int count, const char * const *upload_names 
         return false;
     }
 
-    // In de doos: 1600x1200 voor herkenbare gezichten; anders zoals vroeger.
-    // 1600x1200 werkt nu de SD-kaart weg is (gemeten 2026-11-30: 160-180 KB, geldige JPEG).
-    const framesize_t box_sizes[] = {FRAMESIZE_UXGA, FRAMESIZE_SXGA, FRAMESIZE_XGA, FRAMESIZE_SVGA};
+    // In de doos: 1024x768. 1600x1200 werkt ook, maar ~300 KB per foto is te veel opslag.
+    const framesize_t box_sizes[] = {FRAMESIZE_XGA, FRAMESIZE_SVGA, FRAMESIZE_SXGA, FRAMESIZE_UXGA};
     const framesize_t test_sizes[] = {FRAMESIZE_XGA, FRAMESIZE_SVGA, FRAMESIZE_SXGA, FRAMESIZE_UXGA};
     const framesize_t *sizes = box_ready ? box_sizes : test_sizes;
     framesize_t used = FRAMESIZE_INVALID;
