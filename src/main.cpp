@@ -45,6 +45,11 @@ constexpr int kMaxPhotos = 50;
 constexpr int kBurstPhotos = 2;
 constexpr int kBurstGapMs = 300;
 constexpr int64_t kCooldownUs = 15 * 1000 * 1000;
+// Blijft iemand in beeld (bv. in de keuken): geen nieuwe reeks tot het beeld
+// zo lang leeg is, en zolang iemand blijft hoogstens één reeks per kStayRepeatUs.
+constexpr int64_t kEmptyUs = 10LL * 1000 * 1000;
+constexpr int64_t kStayRepeatUs = 5LL * 60 * 1000 * 1000;
+volatile int64_t box_presence_at = 0;   // laatste keer dat er een mens in beeld was (ook stilstaand)
 constexpr float kFaceMin = 0.50f;
 constexpr float kPersonMin = 0.70f;     // echte mensen gaven 0,72-0,91; handen en lampen lager
 
@@ -984,7 +989,13 @@ float watch_people(const camera_fb_t *frame) {
         if (!real_person(person, image.width, image.height)) {
             continue;
         }
-        if (static_person(person)) {
+        const bool still = static_person(person);
+        // Er is iemand (ook stilstaand). Een stilstaande "persoon" telt pas vanaf de
+        // gewone drempel mee, zodat een ding in de kamer het beeld niet bezet houdt.
+        if (person.score >= (still ? kPersonMin : kPhotoPersonMin)) {
+            box_presence_at = esp_timer_get_time();
+        }
+        if (still) {
             ESP_LOGI(TAG, "vast %.2f %d,%d %d,%d", person.score, person.box[0], person.box[1], person.box[2], person.box[3]);
             continue;
         }
@@ -1251,7 +1262,15 @@ void run(void *) {
                 warmup--;
                 spotted = false;
             }
-            if (spotted && at >= cooldown_until && box_pending_count == 0) {
+            // Iemand blijft in beeld: niet opnieuw fotograferen tot het beeld leeg was.
+            static bool occupied = false;
+            static int64_t series_at = 0;
+            if (occupied && at - box_presence_at > kEmptyUs) {
+                occupied = false;
+                ESP_LOGI(TAG, "Beeld leeg, klaar voor de volgende");
+            }
+            const bool allowed = !occupied || at - series_at >= kStayRepeatUs;
+            if (spotted && allowed && at >= cooldown_until && box_pending_count == 0) {
                 ESP_LOGI(TAG, "Mens gezien, score %.2f", best);
                 // Foto 1 = dit beeld (al nagekeken), foto 2 = het volgende beeld.
                 box_keep(big->buf, big->len, big->width, big->height);
@@ -1265,6 +1284,11 @@ void run(void *) {
                 }
                 const bool kept = box_flush();
                 cooldown_until = esp_timer_get_time() + (kept ? kCooldownUs : 3 * 1000 * 1000);
+                if (kept) {
+                    occupied = true;
+                    series_at = esp_timer_get_time();
+                    box_presence_at = series_at;
+                }
             } else {
                 esp_camera_fb_return(big);
             }
