@@ -3,10 +3,12 @@
 #include "pedestrian_detect.hpp"
 
 #include "driver/gpio.h"
+#include "driver/temperature_sensor.h"
 #include "driver/sdspi_host.h"
 #include "driver/spi_common.h"
 #include "esp_camera.h"
 #include "esp_heap_caps.h"
+#include "esp_jpeg_dec.h"
 #include "img_converters.h"
 #include "esp_crt_bundle.h"
 #include "esp_random.h"
@@ -47,6 +49,35 @@ constexpr float kFaceMin = 0.50f;
 constexpr float kPersonMin = 0.70f;     // echte mensen gaven 0,72-0,91; handen en lampen lager
 
 bool camera_up = false;
+
+// Temperatuur van de chip (graden C), om de warmte in de doos te volgen.
+float chip_temperature() {
+    static temperature_sensor_handle_t tsens = nullptr;
+    if (tsens == nullptr) {
+        temperature_sensor_config_t cfg = TEMPERATURE_SENSOR_CONFIG_DEFAULT(10, 80);
+        if (temperature_sensor_install(&cfg, &tsens) != ESP_OK || temperature_sensor_enable(tsens) != ESP_OK) {
+            tsens = nullptr;
+            return -100.f;
+        }
+    }
+    float celsius = -100.f;
+    temperature_sensor_get_celsius(tsens, &celsius);
+    return celsius;
+}
+
+// Doos: in de grote stand kijken (foto = het beeld waarop de mens gezien werd).
+#ifndef BOX_BIG_WATCH
+#define BOX_BIG_WATCH 1
+#endif
+constexpr bool kBoxBigWatch = BOX_BIG_WATCH;
+
+// Te warm in de doos? Dan trager kijken tot de chip afkoelt.
+constexpr float kHotC = 70.f;
+constexpr float kCoolC = 63.f;
+constexpr int kHotPauseMs = 400;
+volatile int box_looks_per_min = 0;   // hoeveel beelden per minuut nagekeken (voor het logboek)
+volatile bool box_slow = false;
+char camera_mode = 0;   // 'd' = klein beeld (RGB565), 'b' = doos: groot JPEG-beeld
 bool sd_ready = false;
 HumanFaceDetect *faces = nullptr;
 PedestrianDetect *people = nullptr;    // mensen herkennen (~0,1 s per beeld)
@@ -90,6 +121,8 @@ camera_config_t base_config() {
 // Zou de doos met de lens op zijn kop liggen: dan draait de sensor elk beeld 180 graden
 // (verticaal én horizontaal spiegelen), zodat foto's en herkenning rechtop zijn.
 constexpr bool kSensorUpsideDown = false;
+// Zoals de doos nu ligt, kwam het beeld links-rechts gespiegeld binnen (dominique, 2026-12-01).
+constexpr bool kSensorMirrored = true;
 constexpr int kPhotoDenoise = 5;     // 0 = uit, 1-8 = steeds sterker
 constexpr int kPhotoSharpness = 1;   // -3 tot 3
 
@@ -118,16 +151,17 @@ bool start_camera(pixformat_t format, framesize_t size) {
     sensor_t *sensor = esp_camera_sensor_get();
     if (sensor != nullptr) {
         ESP_LOGI(TAG, "Sensor pid 0x%04x", sensor->id.PID);
-        if (kSensorUpsideDown) {
-            static int base_vflip = -1;
-            static int base_hmirror = -1;
-            if (base_vflip < 0) {
-                base_vflip = sensor->status.vflip;
-                base_hmirror = sensor->status.hmirror;
-            }
-            sensor->set_vflip(sensor, base_vflip ? 0 : 1);
-            sensor->set_hmirror(sensor, base_hmirror ? 0 : 1);
+        // Standaardstand van de sensor één keer onthouden, dan omdraaien waar nodig.
+        static int base_vflip = -1;
+        static int base_hmirror = -1;
+        if (base_vflip < 0) {
+            base_vflip = sensor->status.vflip;
+            base_hmirror = sensor->status.hmirror;
         }
+        const bool flip_v = kSensorUpsideDown;
+        const bool flip_h = kSensorUpsideDown != kSensorMirrored;
+        sensor->set_vflip(sensor, flip_v ? !base_vflip : base_vflip);
+        sensor->set_hmirror(sensor, flip_h ? !base_hmirror : base_hmirror);
         // Foto (JPEG): minder korrel. Ruisonderdrukking van de sensor, dode en witte
         // pixels wegwerken, en iets scherper. Voor de herkenning (RGB565) niet nodig.
         if (format == PIXFORMAT_JPEG) {
@@ -143,7 +177,21 @@ bool start_camera(pixformat_t format, framesize_t size) {
     return true;
 }
 
+// Camera in de doos: altijd in de grote stand kijken (1024x768 JPEG). De foto is
+// dan precies het beeld waarop de mens gezien werd; geen omschakeltijd meer.
+bool start_box_watch() {
+    const framesize_t sizes[] = {FRAMESIZE_XGA, FRAMESIZE_SVGA};
+    for (framesize_t size : sizes) {
+        if (start_camera(PIXFORMAT_JPEG, size)) {
+            camera_mode = 'b';
+            return true;
+        }
+    }
+    return false;
+}
+
 bool start_detect() {
+    camera_mode = 'd';
     const framesize_t sizes[] = {FRAMESIZE_QVGA, FRAMESIZE_QQVGA, FRAMESIZE_HQVGA};
     // Na een fotoreeks kan het interne geheugen even versnipperd zijn: een paar
     // keer opnieuw proberen in plaats van de camera definitief te laten stoppen.
@@ -394,20 +442,18 @@ bool box_keep(const uint8_t *jpeg, size_t len, int width, int height) {
 bool photo_has_person(const uint8_t *jpeg, size_t len, int width, int height);
 
 // Camera uit, dan de reeks versleuteld wegschrijven.
+bool box_first_checked = false;   // foto 0 is het beeld waarop de mens al gezien werd
+
 bool box_flush() {
     if (box_pending_count == 0) {
         return false;
-    }
-    if (camera_up) {
-        esp_camera_deinit();
-        camera_up = false;
     }
     int saved = 0;
     int empty = 0;
     for (int i = 0; i < box_pending_count; i++) {
         // Enkel foto's waarop echt een mens staat; wie al weg is, levert geen lege foto.
-        // Elke foto apart nakijken, ook het herkenningsbeeld.
-        bool ok = photo_has_person(box_pending[i], box_pending_len[i], box_pending_w[i], box_pending_h[i]);
+        bool ok = (i == 0 && box_first_checked)
+            || photo_has_person(box_pending[i], box_pending_len[i], box_pending_w[i], box_pending_h[i]);
         if (!ok) {
             empty++;
         } else if (save_box_photo(box_pending[i], box_pending_len[i])) {
@@ -417,6 +463,7 @@ bool box_flush() {
         box_pending[i] = nullptr;
     }
     box_pending_count = 0;
+    box_first_checked = false;
     ESP_LOGI(TAG, "Reeks: %d bewaard, %d zonder mens; intern vrij %u, grootste DMA-blok %u", saved, empty,
              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
              static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)));
@@ -887,6 +934,74 @@ bool photo_has_person(const uint8_t *jpeg, size_t len, int width, int height) {
     return person;
 }
 
+// Grote JPEG (1024x768) verkleind naar 320x240 voor het personenmodel, met de snelle
+// JPEG-decoder van Espressif (de oude deed er ~530 ms over, te traag voor voorbijgangers).
+constexpr int kWatchW = 320;
+constexpr int kWatchH = 240;
+
+bool decode_small(const uint8_t *jpeg, size_t len, uint8_t *out) {
+    static jpeg_dec_handle_t dec = nullptr;
+    if (dec == nullptr) {
+        jpeg_dec_config_t cfg = DEFAULT_JPEG_DEC_CONFIG();
+        cfg.output_type = JPEG_PIXEL_FORMAT_RGB565_LE;
+        cfg.scale.width = kWatchW;
+        cfg.scale.height = kWatchH;
+        if (jpeg_dec_open(&cfg, &dec) != JPEG_ERR_OK) {
+            dec = nullptr;
+            return false;
+        }
+    }
+    jpeg_dec_io_t io = {};
+    io.inbuf = const_cast<uint8_t *>(jpeg);
+    io.inbuf_len = static_cast<int>(len);
+    jpeg_dec_header_info_t info = {};
+    if (jpeg_dec_parse_header(dec, &io, &info) != JPEG_ERR_OK) {
+        return false;
+    }
+    io.outbuf = out;
+    return jpeg_dec_process(dec, &io) == JPEG_ERR_OK;
+}
+
+float watch_people(const camera_fb_t *frame) {
+    static uint8_t *rgb = nullptr;
+    const int w = kWatchW;
+    const int h = kWatchH;
+    if (rgb == nullptr) {
+        rgb = static_cast<uint8_t *>(jpeg_calloc_align(static_cast<size_t>(w) * h * 2, 16));
+    }
+    const int64_t t0 = esp_timer_get_time();
+    if (rgb == nullptr || !decode_small(frame->buf, frame->len, rgb)) {
+        return 0.f;
+    }
+    const int64_t t1 = esp_timer_get_time();
+    dl::image::img_t image = {};
+    image.data = rgb;
+    image.width = static_cast<uint16_t>(w);
+    image.height = static_cast<uint16_t>(h);
+    image.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB565LE;
+    float best = 0.f;
+    for (const auto &person : people->run(image)) {
+        if (!real_person(person, image.width, image.height)) {
+            continue;
+        }
+        if (static_person(person)) {
+            ESP_LOGI(TAG, "vast %.2f %d,%d %d,%d", person.score, person.box[0], person.box[1], person.box[2], person.box[3]);
+            continue;
+        }
+        ESP_LOGI(TAG, "doos %.2f %d,%d %d,%d", person.score, person.box[0], person.box[1], person.box[2], person.box[3]);
+        if (person.score > best) {
+            best = person.score;
+        }
+    }
+    static int64_t next_timing = 0;
+    const int64_t t2 = esp_timer_get_time();
+    if (t2 >= next_timing) {
+        ESP_LOGI(TAG, "tijd: decoderen %lld ms, model %lld ms", (t1 - t0) / 1000, (t2 - t1) / 1000);
+        next_timing = t2 + 60LL * 1000000LL;
+    }
+    return best;
+}
+
 FaceHit look_for_faces(const camera_fb_t *frame) {
     dl::image::img_t image = {};
     image.data = frame->buf;
@@ -1076,6 +1191,79 @@ void run(void *) {
                 next_note = esp_timer_get_time() + 600LL * 1000000LL;
             }
             vTaskDelay(pdMS_TO_TICKS(5000));
+            continue;
+        }
+
+        if (kBoxBigWatch && box_ready && !wifi_armed) {
+            if (camera_mode != 'b' || !camera_up) {
+                if (!start_box_watch()) {
+                    ESP_LOGW(TAG, "Grote stand lukt niet");
+                    vTaskDelay(pdMS_TO_TICKS(1000));
+                    continue;
+                }
+                warmup = 4;   // belichting laten bijkomen
+            }
+            static int64_t fb_wait_log = 0;
+            const int64_t w0 = esp_timer_get_time();
+            camera_fb_t *big = esp_camera_fb_get();
+            if (esp_timer_get_time() >= fb_wait_log) {
+                ESP_LOGI(TAG, "tijd: wachten op beeld %lld ms", (esp_timer_get_time() - w0) / 1000);
+                fb_wait_log = esp_timer_get_time() + 60LL * 1000000LL;
+            }
+            if (big == nullptr) {
+                ESP_LOGW(TAG, "Geen beeld");
+                vTaskDelay(pdMS_TO_TICKS(200));
+                continue;
+            }
+            const float best = watch_people(big);
+            const int64_t at = esp_timer_get_time();
+            static int looks = 0;
+            static int64_t minute_start = 0;
+            static int64_t next_temp = 0;
+            looks++;
+            if (at - minute_start >= 60LL * 1000000LL) {
+                box_looks_per_min = looks;
+                looks = 0;
+                minute_start = at;
+            }
+            if (at >= next_temp) {
+                const float c = chip_temperature();
+                if (!box_slow && c >= kHotC) {
+                    box_slow = true;
+                    ESP_LOGW(TAG, "Chip %.1f C: trager kijken", c);
+                } else if (box_slow && c <= kCoolC) {
+                    box_slow = false;
+                    ESP_LOGI(TAG, "Chip %.1f C: weer normaal kijken", c);
+                }
+                next_temp = at + 10LL * 1000000LL;
+            }
+            if (at >= next_log) {
+                ESP_LOGI(TAG, "personen score %.2f", best);
+                next_log = at + 1000000;
+            }
+            bool spotted = best >= kPersonMin;
+            if (warmup > 0) {
+                warmup--;
+                spotted = false;
+            }
+            if (spotted && at >= cooldown_until && box_pending_count == 0) {
+                ESP_LOGI(TAG, "Mens gezien, score %.2f", best);
+                // Foto 1 = dit beeld (al nagekeken), foto 2 = het volgende beeld.
+                box_keep(big->buf, big->len, big->width, big->height);
+                box_first_checked = true;
+                esp_camera_fb_return(big);
+                vTaskDelay(pdMS_TO_TICKS(kBurstGapMs));
+                camera_fb_t *next = esp_camera_fb_get();
+                if (next != nullptr) {
+                    box_keep(next->buf, next->len, next->width, next->height);
+                    esp_camera_fb_return(next);
+                }
+                const bool kept = box_flush();
+                cooldown_until = esp_timer_get_time() + (kept ? kCooldownUs : 3 * 1000 * 1000);
+            } else {
+                esp_camera_fb_return(big);
+            }
+            vTaskDelay(pdMS_TO_TICKS(box_slow ? kHotPauseMs : 20));
             continue;
         }
 
@@ -1502,8 +1690,9 @@ void camera_heartbeat() {
     esp_err_t err = esp_http_client_perform(client);
     int status = esp_http_client_get_status_code(client);
     esp_http_client_cleanup(client);
-    ESP_LOGI(TAG, "statuscheck %d, fotosleutel %s, wachtrij %d", status,
-             cam_has_photo_key() ? "ja" : "nee", box_queue_count);
+    ESP_LOGI(TAG, "statuscheck %d, fotosleutel %s, wachtrij %d, chip %.1f C, stand %c, %d beelden/min%s", status,
+             cam_has_photo_key() ? "ja" : "nee", box_queue_count, chip_temperature(), camera_mode,
+             box_looks_per_min, box_slow ? ", trager (warm)" : "");
     if (err == ESP_OK && status == 200) {
         char photo_key[100];
         if (json_str(box_body, "photo_key", photo_key, sizeof(photo_key))) {

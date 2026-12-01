@@ -1,7 +1,7 @@
 idf_component_register(
     SRCS "main.cpp" "ble_setup.cpp"
     INCLUDE_DIRS "."
-    REQUIRES esp32-camera human_face_detect pedestrian_detect driver fatfs sdmmc esp_timer nvs_flash esp_wifi esp_event esp_netif esp_http_client esp-tls bt
+    REQUIRES esp32-camera esp_new_jpeg human_face_detect pedestrian_detect driver fatfs sdmmc esp_timer nvs_flash esp_wifi esp_event esp_netif esp_http_client esp-tls bt
 )
 
 idf_build_get_property(project_dir PROJECT_DIR)
