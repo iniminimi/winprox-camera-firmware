@@ -1,6 +1,7 @@
 #include "ble_setup.h"
 #include "human_face_detect.hpp"
 #include "pedestrian_detect.hpp"
+#include "human_face_recognition.hpp"
 
 #include "driver/gpio.h"
 #include "driver/temperature_sensor.h"
@@ -85,6 +86,7 @@ volatile bool box_slow = false;
 char camera_mode = 0;   // 'd' = klein beeld (RGB565), 'b' = doos: groot JPEG-beeld
 bool sd_ready = false;
 HumanFaceDetect *faces = nullptr;
+HumanFaceFeat *face_feat = nullptr;   // gezicht -> kenmerken, om dezelfde persoon te herkennen
 PedestrianDetect *people = nullptr;    // mensen herkennen (~0,1 s per beeld)
 volatile bool snap_requested = false;
 volatile bool look_requested = false;
@@ -967,6 +969,8 @@ bool decode_small(const uint8_t *jpeg, size_t len, uint8_t *out) {
     return jpeg_dec_process(dec, &io) == JPEG_ERR_OK;
 }
 
+dl::image::img_t watch_image = {};   // laatste verkleinde beeld (320x240), voor de gezichtsherkenning
+
 float watch_people(const camera_fb_t *frame) {
     static uint8_t *rgb = nullptr;
     const int w = kWatchW;
@@ -984,6 +988,7 @@ float watch_people(const camera_fb_t *frame) {
     image.width = static_cast<uint16_t>(w);
     image.height = static_cast<uint16_t>(h);
     image.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB565LE;
+    watch_image = image;
     float best = 0.f;
     for (const auto &person : people->run(image)) {
         if (!real_person(person, image.width, image.height)) {
@@ -1011,6 +1016,88 @@ float watch_people(const camera_fb_t *frame) {
         next_timing = t2 + 60LL * 1000000LL;
     }
     return best;
+}
+
+// ---------- dezelfde persoon of iemand anders ----------
+// Alleen in het geheugen: kenmerken van de laatste gezichten, na 30 minuten
+// vergeten, nooit opgeslagen of verstuurd. Zo krijgt iedereen één reeks foto's
+// en blijft de camera niet dezelfde persoon fotograferen.
+constexpr int kSeenFaces = 16;
+constexpr float kSameFace = 0.5f;                          // cosinus-gelijkenis (drempel van Espressif)
+constexpr int64_t kFaceMemoryUs = 30LL * 60 * 1000 * 1000;
+struct SeenFace {
+    float *feat;
+    int64_t at;
+};
+SeenFace seen_faces[kSeenFaces] = {};
+int face_feat_len = 0;
+
+enum class FaceId { None, Known, New };
+
+// Gezicht in het laatste beeld: bekend, nieuw (en dan onthouden), of geen gezicht.
+FaceId face_identity(bool remember) {
+    if (faces == nullptr || face_feat == nullptr || watch_image.data == nullptr) {
+        return FaceId::None;
+    }
+    const int64_t now = esp_timer_get_time();
+    std::list<dl::detect::result_t> found = faces->run(watch_image);
+    const dl::detect::result_t *face = nullptr;
+    for (const auto &f : found) {
+        if (f.keypoint.size() >= 10 && (face == nullptr || f.score > face->score)) {
+            face = &f;
+        }
+    }
+    if (face == nullptr) {
+        return FaceId::None;
+    }
+    dl::TensorBase *feat = face_feat->run(watch_image, face->keypoint);
+    if (feat == nullptr) {
+        return FaceId::None;
+    }
+    if (face_feat_len == 0) {
+        face_feat_len = feat->get_size();
+    }
+    const float *v = static_cast<const float *>(feat->data);
+    float best = -1.f;
+    int oldest = 0;
+    for (int i = 0; i < kSeenFaces; i++) {
+        SeenFace &slot = seen_faces[i];
+        if (slot.feat != nullptr && now - slot.at > kFaceMemoryUs) {
+            free(slot.feat);
+            slot.feat = nullptr;
+        }
+        if (slot.feat != nullptr) {
+            float sim = 0.f;
+            for (int k = 0; k < face_feat_len; k++) {
+                sim += slot.feat[k] * v[k];
+            }
+            if (sim > best) {
+                best = sim;
+            }
+            if (sim > kSameFace) {
+                slot.at = now;   // nog steeds hier: langer onthouden
+            }
+        }
+        if (slot.feat == nullptr || (seen_faces[oldest].feat != nullptr && slot.at < seen_faces[oldest].at)) {
+            oldest = i;
+        }
+    }
+    if (best > kSameFace) {
+        ESP_LOGI(TAG, "zelfde persoon (gelijkenis %.2f)", best);
+        return FaceId::Known;
+    }
+    ESP_LOGI(TAG, "nieuw gezicht (beste gelijkenis %.2f)", best);
+    if (remember) {
+        SeenFace &slot = seen_faces[oldest];
+        if (slot.feat == nullptr) {
+            slot.feat = static_cast<float *>(heap_caps_malloc(sizeof(float) * face_feat_len, MALLOC_CAP_SPIRAM));
+        }
+        if (slot.feat != nullptr) {
+            memcpy(slot.feat, v, sizeof(float) * face_feat_len);
+            slot.at = now;
+        }
+    }
+    return FaceId::New;
 }
 
 FaceHit look_for_faces(const camera_fb_t *frame) {
@@ -1122,6 +1209,7 @@ void run(void *) {
     if (people == nullptr) {
         halt("Stop. Het personenmodel start niet.");
     }
+    face_feat = new HumanFaceFeat();
 
     if (!start_detect()) {
         halt("Stop. De camera start niet.");
@@ -1269,7 +1357,24 @@ void run(void *) {
                 occupied = false;
                 ESP_LOGI(TAG, "Beeld leeg, klaar voor de volgende");
             }
-            const bool allowed = !occupied || at - series_at >= kStayRepeatUs;
+            // Gezicht zichtbaar: bekend = geen nieuwe foto's, nieuw = altijd een reeks.
+            // Geen gezicht: zoals voordien (na een leeg beeld, of om de 5 minuten).
+            bool allowed = false;
+            static int64_t next_face_check = 0;
+            if (spotted && at >= cooldown_until && box_pending_count == 0 && at >= next_face_check) {
+                next_face_check = at + (occupied ? 1000000 : 0);   // bij aanwezigheid hooguit 1x per seconde
+                const FaceId who = face_identity(true);
+                if (who == FaceId::New) {
+                    // Net na een reeks zonder gezicht: dat is wellicht dezelfde persoon; alleen onthouden.
+                    allowed = !(occupied && at - series_at < 5LL * 1000 * 1000);
+                } else if (who == FaceId::None) {
+                    allowed = !occupied || at - series_at >= kStayRepeatUs;
+                }
+            } else if (occupied && at - series_at < 5LL * 1000 * 1000 && at >= next_face_check) {
+                // Vlak na de foto's het gezicht nog leren, zodat dezelfde persoon later niet opnieuw telt.
+                next_face_check = at + 1000000;
+                face_identity(true);
+            }
             if (spotted && allowed && at >= cooldown_until && box_pending_count == 0) {
                 ESP_LOGI(TAG, "Mens gezien, score %.2f", best);
                 // Foto 1 = dit beeld (al nagekeken), foto 2 = het volgende beeld.

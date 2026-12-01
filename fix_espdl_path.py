@@ -161,3 +161,48 @@ if component.exists():
                 str(root / "managed_components/espressif__esp-dl/fbs_loader/cmake/data_file_embed_asm_aligned.cmake"),
             ]
         )
+
+
+# Gezichtsherkenning (zelfde persoon of iemand anders): MFN-model, zelfde oplossing.
+component = root / "managed_components/espressif__human_face_recognition/CMakeLists.txt"
+if component.exists():
+    component_text = component.read_text(encoding="utf-8")
+    broken = """    if(CONFIG_HUMAN_FACE_FEAT_MODEL_IN_FLASH_RODATA)
+        target_add_aligned_binary_data(${COMPONENT_LIB} ${packed_model} BINARY)
+    endif()
+"""
+    kept = """    # Embedded by the project. PlatformIO doubles this helper's output path.
+    if(FALSE)
+        target_add_aligned_binary_data(${COMPONENT_LIB} ${packed_model} BINARY)
+    endif()
+"""
+    if broken in component_text:
+        component.write_text(component_text.replace(broken, kept, 1), encoding="utf-8")
+
+    model = root / "managed_components/espressif__human_face_recognition/models/s3/human_face_feat_mfn_s8_v1.espdl"
+    packed = build / "espdl_models/human_face_feat.espdl"
+    assembly = build / "human_face_feat.espdl.S"
+    if model.exists() and (not assembly.exists() or assembly.stat().st_mtime < model.stat().st_mtime):
+        packed.parent.mkdir(parents=True, exist_ok=True)
+        python = Path(r"C:\Users\domin\AppData\Local\Programs\Python\Python313\python.exe")
+        subprocess.check_call(
+            [
+                str(python),
+                str(root / "managed_components/espressif__esp-dl/fbs_loader/pack_espdl_models.py"),
+                "--model_path",
+                str(model),
+                "--out_file",
+                str(packed),
+            ]
+        )
+        cmake = Path(r"C:\Users\domin\.platformio\packages\tool-cmake\bin\cmake.exe")
+        subprocess.check_call(
+            [
+                str(cmake),
+                f"-DDATA_FILE={packed.as_posix()}",
+                f"-DSOURCE_FILE={assembly.as_posix()}",
+                "-DFILE_TYPE=BINARY",
+                "-P",
+                str(root / "managed_components/espressif__esp-dl/fbs_loader/cmake/data_file_embed_asm_aligned.cmake"),
+            ]
+        )
