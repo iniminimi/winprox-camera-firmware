@@ -30,3 +30,7 @@ CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 # CONFIG_FLASH_COCO_DETECT_YOLO11N_S8_V3 is not set
 CONFIG_FLASH_COCO_DETECT_YOLO11N_320_S8_V3=y
 CONFIG_DEFAULT_COCO_DETECT_MODEL=3
+
+# Fotoversleuteling in software: hardware-AES vraagt intern DMA-geheugen, dat de
+# camera en het gezichtsmodel al gebruiken ("esp-aes: Failed to allocate memory").
+# CONFIG_MBEDTLS_HARDWARE_AES is not set

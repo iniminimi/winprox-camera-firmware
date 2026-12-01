@@ -1019,12 +1019,12 @@ float watch_people(const camera_fb_t *frame) {
 }
 
 // ---------- dezelfde persoon of iemand anders ----------
-// Alleen in het geheugen: kenmerken van de laatste gezichten, na 30 minuten
+// Alleen in het geheugen: kenmerken van de laatste gezichten, na 5 minuten
 // vergeten, nooit opgeslagen of verstuurd. Zo krijgt iedereen één reeks foto's
 // en blijft de camera niet dezelfde persoon fotograferen.
 constexpr int kSeenFaces = 16;
 constexpr float kSameFace = 0.5f;                          // cosinus-gelijkenis (drempel van Espressif)
-constexpr int64_t kFaceMemoryUs = 30LL * 60 * 1000 * 1000;
+constexpr int64_t kFaceMemoryUs = 5LL * 60 * 1000 * 1000;   // dominique: 5 minuten
 struct SeenFace {
     float *feat;
     int64_t at;
