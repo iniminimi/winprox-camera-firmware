@@ -4028,6 +4028,27 @@ CONFIG_HUMAN_FACE_DETECT_MODEL_LOCATION=0
 # end of models: human_face_detect
 
 #
+# models: human_face_feat
+#
+# default:
+CONFIG_FLASH_HUMAN_FACE_FEAT_MFN_S8_V1=y
+# default:
+# CONFIG_FLASH_HUMAN_FACE_FEAT_MBF_S8_V1 is not set
+# default:
+CONFIG_HUMAN_FACE_FEAT_MFN_S8_V1=y
+# default:
+CONFIG_DEFAULT_HUMAN_FACE_FEAT_MODEL=0
+# default:
+CONFIG_HUMAN_FACE_FEAT_MODEL_IN_FLASH_RODATA=y
+# default:
+# CONFIG_HUMAN_FACE_FEAT_MODEL_IN_FLASH_PARTITION is not set
+# default:
+# CONFIG_HUMAN_FACE_FEAT_MODEL_IN_SDCARD is not set
+# default:
+CONFIG_HUMAN_FACE_FEAT_MODEL_LOCATION=0
+# end of models: human_face_feat
+
+#
 # models: pedestrian_detect
 #
 # default:
