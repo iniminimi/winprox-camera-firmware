@@ -1025,7 +1025,7 @@ bool send_look(camera_fb_t *frame, const FaceHit &hit) {
     const size_t rgb_bytes = static_cast<size_t>(frame->width) * static_cast<size_t>(frame->height) * 2;
     uint8_t *turned = static_cast<uint8_t *>(heap_caps_malloc(rgb_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     camera_fb_t upright = *frame;
-    if (turned != nullptr && rotate90_ccw(frame->buf, frame->width, frame->height, turned)) {
+    if (kSensorSideways && turned != nullptr && rotate90_ccw(frame->buf, frame->width, frame->height, turned)) {
         upright.buf = turned;
         upright.len = rgb_bytes;
         upright.width = frame->height;
@@ -1058,12 +1058,17 @@ bool send_look(camera_fb_t *frame, const FaceHit &hit) {
 }
 
 bool upload_look(camera_fb_t *frame) {
+    // In de grote stand is het beeld al een JPEG: zo doorsturen.
+    if (frame->format == PIXFORMAT_JPEG) {
+        return frame->len > 100 && frame->buf[0] == 0xFF && frame->buf[1] == 0xD8
+            && upload_named("l0001.jpg", frame->buf, frame->len);
+    }
     uint8_t *jpg = nullptr;
     size_t len = 0;
     const size_t rgb_bytes = static_cast<size_t>(frame->width) * static_cast<size_t>(frame->height) * 2;
     uint8_t *turned = static_cast<uint8_t *>(heap_caps_malloc(rgb_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     camera_fb_t upright = *frame;
-    if (turned != nullptr && rotate90_ccw(frame->buf, frame->width, frame->height, turned)) {
+    if (kSensorSideways && turned != nullptr && rotate90_ccw(frame->buf, frame->width, frame->height, turned)) {
         upright.buf = turned;
         upright.len = rgb_bytes;
         upright.width = frame->height;
@@ -1267,6 +1272,14 @@ void run(void *) {
             continue;
         }
 
+        // Gezichtentest (Cameratest "Wacht op gezicht") werkt op het kleine beeld.
+        if (camera_mode != 'd' || !camera_up) {
+            if (!start_detect()) {
+                vTaskDelay(pdMS_TO_TICKS(1000));
+                continue;
+            }
+            warmup = 2;
+        }
         camera_fb_t *frame = esp_camera_fb_get();
         if (frame == nullptr) {
             ESP_LOGW(TAG, "Geen beeld");
