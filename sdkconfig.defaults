@@ -34,3 +34,5 @@ CONFIG_DEFAULT_COCO_DETECT_MODEL=3
 # Fotoversleuteling in software: hardware-AES vraagt intern DMA-geheugen, dat de
 # camera en het gezichtsmodel al gebruiken ("esp-aes: Failed to allocate memory").
 # CONFIG_MBEDTLS_HARDWARE_AES is not set
+# Bluetooth-setup naast het gezichtsmodel: NimBLE-buffers in PSRAM, niet intern.
+CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y

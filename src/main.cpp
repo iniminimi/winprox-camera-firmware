@@ -95,6 +95,8 @@ volatile char wifi_job = 0;
 volatile bool wifi_job_busy = false;
 volatile bool wifi_armed = false;
 char device_mac[13] = {};
+// Wachter: de cameratask zet dit elke ronde. Blijft het stil, dan herstart de camera.
+volatile int64_t run_beat = 0;
 
 camera_config_t base_config() {
     camera_config_t config = {};
@@ -1220,6 +1222,7 @@ void run(void *) {
     int64_t next_log = 0;
 
     while (true) {
+        run_beat = esp_timer_get_time();
         if (wifi_job == 'l' || wifi_job == 's') {
             char job = wifi_job;
             wifi_job_busy = true;
@@ -1230,6 +1233,28 @@ void run(void *) {
                 if (frame != nullptr) {
                     esp_camera_fb_return(frame);
                 }
+                if (!ok) {
+                    wifi_report_fail();
+                }
+            } else if (box_ready) {
+                // Camera in de doos: geen kaart nodig en geen omschakeling naar het kleine
+                // beeld (dat vond na een foto geen intern geheugen meer en herstartte). Zoals
+                // Kijk: het grote JPEG-beeld meteen als s0001.jpg naar WinProx.
+                bool ok = (camera_mode == 'b' && camera_up) || start_box_watch();
+                camera_fb_t *frame = nullptr;
+                for (int i = 0; ok && i < 3; i++) {      // belichting laten bijkomen
+                    if (frame != nullptr) {
+                        esp_camera_fb_return(frame);
+                    }
+                    frame = esp_camera_fb_get();
+                }
+                ok = ok && frame != nullptr && frame->format == PIXFORMAT_JPEG && frame->len > 100
+                    && frame->buf[0] == 0xFF && frame->buf[1] == 0xD8
+                    && upload_named("s0001.jpg", frame->buf, frame->len);
+                if (frame != nullptr) {
+                    esp_camera_fb_return(frame);
+                }
+                ESP_LOGI(TAG, "Cameratest foto %s", ok ? "verstuurd" : "mislukt");
                 if (!ok) {
                     wifi_report_fail();
                 }
@@ -1832,9 +1857,11 @@ void camera_heartbeat() {
     esp_err_t err = esp_http_client_perform(client);
     int status = esp_http_client_get_status_code(client);
     esp_http_client_cleanup(client);
-    ESP_LOGI(TAG, "statuscheck %d, fotosleutel %s, wachtrij %d, chip %.1f C, stand %c, %d beelden/min%s", status,
-             cam_has_photo_key() ? "ja" : "nee", box_queue_count, chip_temperature(), camera_mode,
-             box_looks_per_min, box_slow ? ", trager (warm)" : "");
+    ESP_LOGI(TAG, "statuscheck %d, fotosleutel %s, wachtrij %d, chip %.1f C, stand %c, %d beelden/min%s, intern %u blok %u",
+             status, cam_has_photo_key() ? "ja" : "nee", box_queue_count, chip_temperature(),
+             camera_mode != 0 ? camera_mode : '-', box_looks_per_min, box_slow ? ", trager (warm)" : "",
+             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
     if (err == ESP_OK && status == 200) {
         char photo_key[100];
         if (json_str(box_body, "photo_key", photo_key, sizeof(photo_key))) {
@@ -2398,6 +2425,14 @@ void card_task(void *) {
     char mac[13] = {};
     bool ble_was_armed = false;
     while (true) {
+        // Wachter: de cameratask moet starten en blijven lopen. Op 4/12 startte ze na een
+        // Bluetooth-installatie niet: online, maar 0 beelden per minuut tot een herstart.
+        const int64_t up = esp_timer_get_time();
+        if ((run_beat == 0 && up > 90LL * 1000000) || (run_beat != 0 && up - run_beat > 180LL * 1000000)) {
+            ESP_LOGE(TAG, "Cameratask %s, herstart", run_beat == 0 ? "niet gestart" : "staat stil");
+            vTaskDelay(pdMS_TO_TICKS(200));
+            esp_restart();
+        }
         if (!wifi_up) {
             // Wifi komt via setup_task (Bluetooth van het scherm).
             vTaskDelay(pdMS_TO_TICKS(2000));
@@ -2508,8 +2543,28 @@ extern "C" void app_main(void) {
     load_saved_wifi();
     cam_identity_init();
     setup_queue = xQueueCreate(4, sizeof(SetupEvent));
-    xTaskCreatePinnedToCore(setup_task, "setup", 8192, nullptr, 4, nullptr, 0);
-    xTaskCreatePinnedToCore(wifi_command_task, "wificmd", 8192, nullptr, 4, nullptr, 0);
-    xTaskCreatePinnedToCore(card_task, "card", 16 * 1024, nullptr, 3, nullptr, 0);
-    xTaskCreatePinnedToCore(run, "camera", 32 * 1024, nullptr, 5, nullptr, 1);
+    // Cameratask eerst: haar stack (32 KB intern) moet er zijn voordat Bluetooth (setup)
+    // geheugen neemt. Lukt een task niet, dan herstarten in plaats van stil verder.
+    struct TaskSpec {
+        TaskFunction_t fn;
+        const char *name;
+        uint32_t stack;
+        UBaseType_t prio;
+        BaseType_t core;
+    };
+    const TaskSpec tasks[] = {
+        {run, "camera", 32 * 1024, 5, 1},
+        {card_task, "card", 16 * 1024, 3, 0},
+        {wifi_command_task, "wificmd", 8192, 4, 0},
+        {setup_task, "setup", 8192, 4, 0},
+    };
+    for (const TaskSpec &t : tasks) {
+        if (xTaskCreatePinnedToCore(t.fn, t.name, t.stack, nullptr, t.prio, nullptr, t.core) != pdPASS) {
+            ESP_LOGE(TAG, "Task %s start niet (intern vrij %u, grootste blok %u), herstart", t.name,
+                     static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+                     static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
+            vTaskDelay(pdMS_TO_TICKS(2000));
+            esp_restart();
+        }
+    }
 }
