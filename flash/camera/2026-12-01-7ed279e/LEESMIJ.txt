@@ -1,0 +1,12 @@
+Camera (XIAO ESP32-S3, OV3660) - build van commit 7ed279e (1 december 2026, 13:41).
+Gezichtsmodel + personenmodel, fotoversleuteling in software.
+Werkt: detectie, foto's, upload (bij een al ingeschreven camera).
+Werkt niet: wifi doorgeven via Bluetooth van de D1S geeft "bad_camera" (4 december 2026).
+Flashen (VID 303A): esptool --chip esp32s3 write_flash 0x0 bootloader.bin 0x8000 partitions.bin 0x10000 firmware.bin
+
+Aanvulling 4 december 2026 (controle 07:12-08:15):
+- statuscheck 200 elke minuut, 177 beelden/min na een gewone herstart.
+- FOUT: na een installatie via Bluetooth startte de cameratask niet
+  (40 min online, 0 beelden/min) tot een herstart.
+- FOUT: Cameratest Foto laat de camera herstarten (klein beeld start niet).
+Opvolger: 2026-12-04-aded4ae.

@@ -1,0 +1,5 @@
+Laatst goede camerabuild. Standaard voor de camera-flash in config/ops.php
+(WinProx). Alleen bijwerken na een groene toesteltest op het testtoestel.
+
+Nu: kopie van 2026-12-01-7ed279e (stond op 4/12 op de camera; werkt bij een
+ingeschreven camera, met de twee gekende fouten uit die LEESMIJ).

@@ -1,0 +1,14 @@
+Camera (XIAO ESP32-S3, OV3660) - build van commit aded4ae (4 december 2026).
+Geen secrets in deze repo. Zelfde bootloader en partities als 7ed279e.
+
+Nieuw t.o.v. 7ed279e:
+- cameratask start eerst (vóór Bluetooth); een task die niet start = herstart
+- wachter in card_task: cameratask na 90 s niet gestart of 3 min stil = herstart
+- NimBLE-buffers in PSRAM
+- Cameratest Foto bij de camera in de doos: groot JPEG-beeld als s0001.jpg,
+  zonder SD-kaart en zonder klein beeld
+- statuscheck logt "intern … blok …"
+
+Flashen (VID 303A, COMx):
+python esptool.py --chip esp32s3 --port COMx --baud 460800 write_flash 0x0 bootloader.bin 0x8000 partitions.bin 0x10000 firmware.bin
+Bewijs: zie de commit die laatst-goed bijwerkt.
