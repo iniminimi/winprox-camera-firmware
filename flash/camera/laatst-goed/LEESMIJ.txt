@@ -1,5 +1,15 @@
-Laatst goede camerabuild. Standaard voor de camera-flash in config/ops.php
-(WinProx). Alleen bijwerken na een groene toesteltest op het testtoestel.
+Laatst goede camerabuild (XIAO ESP32-S3 Sense). Standaard voor de Ops-flash
+van de camera (config/ops.php in WinProx). Alleen bijwerken na een groene
+toesteltest én 30 minuten log zonder herstart, zie AGENTS.md.
 
-Nu: kopie van 2026-12-01-7ed279e (stond op 4/12 op de camera; werkt bij een
-ingeschreven camera, met de twee gekende fouten uit die LEESMIJ).
+Nu: kopie van 2026-12-04-aded4ae.
+Bewijs 4 december 2026: toesteltest 09:38-09:42 GROEN 13/13 (camera
+statuscheck 200). Camera daarna doorlopend aan van ongeveer 10:35 tot 12:21
+(uptime 6378 s, geen herstart): elke minuut statuscheck 200, stand b,
+173-178 beelden/min. Intern geheugen wisselt tussen twee vaste standen
+(ongeveer 23 kB met blok 4 kB, en 54 kB met blok 31 kB), zakt niet verder.
+Bevat: cameratask eerst en bewaakt (herstart als hij niet kijkt), Bluetooth
+in PSRAM, Cameratest-foto met het grote beeld zonder SD-kaart.
+Nog niet op het toestel bewezen: installatie via Bluetooth na "Aan scherm
+koppelen", Cameratest Foto/Kijk via de WinProx-pagina.
+Vorige: 2026-12-01-7ed279e.
