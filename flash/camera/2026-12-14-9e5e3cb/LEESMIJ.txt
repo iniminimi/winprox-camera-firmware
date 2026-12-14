@@ -1,0 +1,14 @@
+Camera (XIAO ESP32-S3, OV3660) - build van commit 9e5e3cb (14 december 2026).
+Geen secrets in deze repo. Zelfde bootloader en partities als aded4ae.
+NOG NIET GETEST OP HET TOESTEL. Niet naar laatst-goed zonder groene toesteltest.
+
+Nieuw t.o.v. aded4ae:
+- een doos die al 2 minuten op dezelfde plek als "persoon" gezien wordt, is een
+  ding (deur, kast, schaduw); elke doos die er half op ligt telt niet voor
+  bezetting, voor de trigger en voor de controle van foto 2
+- lost op: om de 5 minuten (kStayRepeatUs) een reeks lege foto's door een
+  donkere deur die als persoon gezien werd (De Duinhuisjes)
+
+Flashen (VID 303A, COMx):
+python esptool.py --chip esp32s3 --port COMx --baud 460800 write_flash 0x0 bootloader.bin 0x8000 partitions.bin 0x10000 firmware.bin
+Bewijs: nog geen (toesteltest en 30 minuten log volgen).
