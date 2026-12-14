@@ -5,6 +5,15 @@ kijkt naar voorbijgangers, maakt bij een mens een korte fotoreeks, versleutelt
 elke foto en stuurt ze naar WinProx (`/api/v1/cameras/box-photos`). Wifi en
 inschrijving komen via Bluetooth van de D1S (eerst wifi, dan ticket).
 
+## Alleen OTA (hard, beslist 14 december 2026)
+
+Elk toestel bij een klant, ook de camera, is op afstand bij te werken: ondertekend,
+met rollback, goedkeuring door de superuser (zoals de D1S, `docs/ota.md` in
+winprox-clock, §17 van WINPROX_RULES.md). Firmware zonder OTA gaat niet meer naar
+een klant. De camera krijgt OTA in december 2026; tot dan gaat er geen nieuwe
+camerafirmware naar klanten, behalve de eerste versie met OTA. USB alleen voor de
+eerste installatie, de overstap naar een OTA-indeling en herstel.
+
 ## Build & flash
 
 Bouwen: `python -m platformio run -e xiao` (Python 3.13 op het vaste pad,
