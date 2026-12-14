@@ -1,0 +1,22 @@
+Camera (XIAO ESP32-S3, OV3660) - build van commit 7a8395f (14 december 2026).
+Geen secrets in deze repo.
+NOG NIET GETEST OP EEN TOESTEL (geen camera aan de laptop: beide camera's hangen
+in De Duinhuisjes). Niet naar laatst-goed zonder groene toesteltest.
+
+Wat is er veranderd: de camera kan voortaan op afstand bijgewerkt worden en maakt
+geen lege foto's meer als er niemand in beeld is.
+
+Nieuw t.o.v. aded4ae:
+- updates op afstand (OTA), zelfde pad als de D1S: ondertekend, met rollback,
+  goedkeuring door de superuser (docs/ota.md in winprox-clock, sectie Camera)
+- bevat ook de fix van 9e5e3cb: een ding dat al 2 minuten als "persoon" gezien
+  wordt, telt niet meer (geen reeks lege foto's om de 5 minuten)
+
+NIEUWE PARTITIE-INDELING (ota_0 en ota_1 van 0x300000, modellen in eigen partities).
+De eerste keer dus via USB, met flash.json: alle 7 bestanden. Wifi en inschrijving
+(NVS) blijven staan. Daarna alleen nog OTA.
+Firmware: firmware.bin 2.983.984 bytes = 94,9 % van een plaats (0x300000 = 3.145.728).
+
+Flashen (VID 303A, COMx):
+python esptool.py --chip esp32s3 --port COMx --baud 460800 write_flash 0x0 bootloader.bin 0x8000 partitions.bin 0x10000 boot_app0.bin 0x20000 firmware.bin 0x620000 human_face_feat.bin 0x766000 pedestrian_det.bin 0x7D1000 human_face_det.bin
+Bewijs: nog geen (toesteltest en 30 minuten log volgen).

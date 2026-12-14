@@ -1,0 +1,1 @@
+{"bootloader": "0x0", "partitions": "0x8000", "boot_app0": "0x10000", "firmware": "0x20000", "human_face_feat": "0x620000", "pedestrian_det": "0x766000", "human_face_det": "0x7D1000"}
