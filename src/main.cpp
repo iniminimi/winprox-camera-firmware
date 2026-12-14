@@ -789,11 +789,18 @@ bool real_person(const R &found, int width, int height) {
 struct StaticBox {
     int box[4];
     int hits;
+    int64_t first;   // eerste keer op deze plek gezien
     int64_t last;
 };
 constexpr int kStaticSlots = 8;
 constexpr int kStaticHits = 6;                       // ~2 s op dezelfde plek
 constexpr int64_t kStaticForget = 120LL * 1000000LL;  // 2 min niet meer gezien: vergeten
+// Al 2 minuten op dezelfde plek "persoon" = een ding (deur, kast, schaduw), geen mens.
+// In een donker beeld verspringt zo'n doos een beetje door de ruis; elke doos die er
+// half op ligt, telt dan ook niet. Zonder dit hield een deur het beeld "bezet" en kwam
+// er om de 5 minuten (kStayRepeatUs) een reeks lege foto's (De Duinhuisjes, dec 2026).
+constexpr int64_t kThingUs = 120LL * 1000000LL;
+constexpr float kThingOverlap = 0.5f;
 StaticBox static_boxes[kStaticSlots] = {};
 
 float box_overlap(const int *a, const int *b) {
@@ -836,9 +843,27 @@ bool static_person(const R &found) {
     StaticBox &slot = static_boxes[oldest];
     memcpy(slot.box, box, sizeof(box));
     slot.hits = 1;
+    slot.first = now;
     slot.last = now;
     return false;
 }
+
+// Ligt deze doos (in kWatchW x kWatchH) op een ding dat al lang als "persoon" gezien wordt?
+bool on_thing(const int *box) {
+    const int64_t now = esp_timer_get_time();
+    for (int i = 0; i < kStaticSlots; i++) {
+        const StaticBox &slot = static_boxes[i];
+        if (slot.hits >= kStaticHits && now - slot.last <= kStaticForget && slot.last - slot.first >= kThingUs
+            && box_overlap(slot.box, box) >= kThingOverlap) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Zelfde, voor een doos uit een beeld van width x height (bv. de controle van foto 2).
+template <typename R>
+bool on_thing_scaled(const R &found, int width, int height);
 
 // Ligt de sensor op zijn zij in de doos? Dan draaien we elk beeld een kwartslag,
 // want het model kent mensen rechtop. Sinds 2026-11-30 staat de doos liggend: niet draaien.
@@ -919,7 +944,8 @@ bool photo_has_person(const uint8_t *jpeg, size_t len, int width, int height) {
         float best_be = 0.f;
         image.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB565LE;
         for (const auto &found : people->run(image)) {
-            if (real_person(found, image.width, image.height) && found.score > best_le) {
+            if (real_person(found, image.width, image.height) && !on_thing_scaled(found, image.width, image.height)
+                && found.score > best_le) {
                 best_le = found.score;
             }
         }
@@ -927,7 +953,8 @@ bool photo_has_person(const uint8_t *jpeg, size_t len, int width, int height) {
             vTaskDelay(1);
             image.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB565BE;
             for (const auto &found : people->run(image)) {
-                if (real_person(found, image.width, image.height) && found.score > best_be) {
+                if (real_person(found, image.width, image.height) && !on_thing_scaled(found, image.width, image.height)
+                    && found.score > best_be) {
                     best_be = found.score;
                 }
             }
@@ -971,6 +998,16 @@ bool decode_small(const uint8_t *jpeg, size_t len, uint8_t *out) {
     return jpeg_dec_process(dec, &io) == JPEG_ERR_OK;
 }
 
+template <typename R>
+bool on_thing_scaled(const R &found, int width, int height) {
+    if (found.box.size() < 4 || width <= 0 || height <= 0) {
+        return false;
+    }
+    const int box[4] = {found.box[0] * kWatchW / width, found.box[1] * kWatchH / height,
+                        found.box[2] * kWatchW / width, found.box[3] * kWatchH / height};
+    return on_thing(box);
+}
+
 dl::image::img_t watch_image = {};   // laatste verkleinde beeld (320x240), voor de gezichtsherkenning
 
 float watch_people(const camera_fb_t *frame) {
@@ -997,6 +1034,15 @@ float watch_people(const camera_fb_t *frame) {
             continue;
         }
         const bool still = static_person(person);
+        const int box[4] = {person.box[0], person.box[1], person.box[2], person.box[3]};
+        if (on_thing(box)) {
+            static int64_t next_thing_log = 0;
+            if (esp_timer_get_time() >= next_thing_log) {
+                ESP_LOGI(TAG, "ding %.2f %d,%d %d,%d (al lang op die plek, geen mens)", person.score, box[0], box[1], box[2], box[3]);
+                next_thing_log = esp_timer_get_time() + 60LL * 1000000LL;
+            }
+            continue;
+        }
         // Er is iemand (ook stilstaand). Een stilstaande "persoon" telt pas vanaf de
         // gewone drempel mee, zodat een ding in de kamer het beeld niet bezet houdt.
         if (person.score >= (still ? kPersonMin : kPhotoPersonMin)) {
