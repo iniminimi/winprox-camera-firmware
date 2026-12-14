@@ -2,6 +2,7 @@
 #include "human_face_detect.hpp"
 #include "pedestrian_detect.hpp"
 #include "human_face_recognition.hpp"
+#include "ota.h"
 
 #include "driver/gpio.h"
 #include "driver/temperature_sensor.h"
@@ -1269,6 +1270,11 @@ void run(void *) {
 
     while (true) {
         run_beat = esp_timer_get_time();
+        // Update op afstand bezig: niet kijken, de download krijgt de processor en het geheugen.
+        if (ota_camera_hold) {
+            vTaskDelay(pdMS_TO_TICKS(200));
+            continue;
+        }
         if (wifi_job == 'l' || wifi_job == 's') {
             char job = wifi_job;
             wifi_job_busy = true;
@@ -1727,11 +1733,14 @@ void store_box_key(const char *key) {
     nvs_close(handle);
 }
 
-char box_body[256];
+// Antwoordbuffer in PSRAM: de statuscheck brengt ook een update mee (ondertekende url, handtekening).
+constexpr int kBoxBodyCap = 2048;
+char *box_body = nullptr;
 int box_len = 0;
 
 esp_err_t box_event(esp_http_client_event_t *evt) {
-    if (evt->event_id == HTTP_EVENT_ON_DATA && evt->data != nullptr && box_len + evt->data_len < (int) sizeof(box_body)) {
+    if (evt->event_id == HTTP_EVENT_ON_DATA && evt->data != nullptr && box_body != nullptr
+        && box_len + evt->data_len < kBoxBodyCap) {
         memcpy(box_body + box_len, evt->data, evt->data_len);
         box_len += evt->data_len;
         box_body[box_len] = '\0';
@@ -1874,6 +1883,8 @@ bool has_saved_wifi() {
 // Statuscheck met de wpcam_-sleutel: houdt "laatst gezien" bij in WinProx.
 // 401 = ontkoppeld of gereset in WinProx: koppeling wissen, wifi houden,
 // zodat het scherm haar opnieuw kan inschrijven.
+char ota_key[80] = {};   // camerasleutel voor de download van een update
+
 void camera_heartbeat() {
     char key[80] = {};
     nvs_handle_t handle;
@@ -1900,6 +1911,7 @@ void camera_heartbeat() {
     }
     esp_http_client_set_header(client, "Accept", "application/json");
     esp_http_client_set_header(client, "X-WinProx-Camera-Key", key);
+    ota_add_headers(client);
     esp_err_t err = esp_http_client_perform(client);
     int status = esp_http_client_get_status_code(client);
     esp_http_client_cleanup(client);
@@ -1916,6 +1928,12 @@ void camera_heartbeat() {
         char hhmm[8];
         box_on_from = json_str(box_body, "on_from", hhmm, sizeof(hhmm)) ? parse_hhmm(hhmm) : -1;
         box_on_until = json_str(box_body, "on_until", hhmm, sizeof(hhmm)) ? parse_hhmm(hhmm) : -1;
+    }
+    // Updates op afstand: geldig verklaren, update en venster onthouden. De cameratask
+    // moet de laatste 10 s nog gelopen hebben, anders telt de nieuwe versie niet als goed.
+    ota_after_status(err == ESP_OK ? status : 0, box_body, esp_timer_get_time() - run_beat < 10LL * 1000000);
+    if (err == ESP_OK && status == 200) {
+        strncpy(ota_key, key, sizeof(ota_key) - 1);
     }
     memset(key, 0, sizeof(key));
     if (err == ESP_OK && status == 401) {
@@ -2138,6 +2156,12 @@ void scan_networks() {
 }
 
 void handle_wifi_line(char *line) {
+    if (strcmp(line, "OTA PAUZE") == 0) {
+        ota_pause();
+        printf("OTA_PAUZE\n");
+        fflush(stdout);
+        return;
+    }
     if (strncmp(line, "PAIR ", 5) == 0) {
         start_pair(line + 5);
         return;
@@ -2523,6 +2547,7 @@ void card_task(void *) {
             next_beat = esp_timer_get_time() + 60LL * 1000000LL;
             camera_heartbeat();
         }
+        ota_tick(mac, ota_key);
         if (wifi_job_busy) {
             vTaskDelay(pdMS_TO_TICKS(200));
             continue;
@@ -2583,11 +2608,13 @@ void card_task(void *) {
 }  // namespace
 
 extern "C" void app_main(void) {
+    box_body = static_cast<char *>(heap_caps_calloc(1, kBoxBodyCap, MALLOC_CAP_SPIRAM));
     mount_sd();
     sd_lock = xSemaphoreCreateMutex();
     box_queue_lock = xSemaphoreCreateMutex();
     load_saved_wifi();
     cam_identity_init();
+    ota_boot();
     setup_queue = xQueueCreate(4, sizeof(SetupEvent));
     // Cameratask eerst: haar stack (32 KB intern) moet er zijn voordat Bluetooth (setup)
     // geheugen neemt. Lukt een task niet, dan herstarten in plaats van stil verder.

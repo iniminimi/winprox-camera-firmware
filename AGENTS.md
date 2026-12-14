@@ -14,6 +14,25 @@ een klant. De camera krijgt OTA in december 2026; tot dan gaat er geen nieuwe
 camerafirmware naar klanten, behalve de eerste versie met OTA. USB alleen voor de
 eerste installatie, de overstap naar een OTA-indeling en herstel.
 
+## OTA (sinds 14 december 2026)
+
+`src/ota.cpp`, zelfde pad als de D1S (`docs/ota.md` in winprox-clock, sectie Camera).
+Partities: ota_0 en ota_1 van 0x300000, de modellen in eigen partities
+(`human_face_feat`, `pedestrian_det`, `human_face_det`, `*_MODEL_IN_FLASH_PARTITION`).
+De app vult ongeveer 95 % van een plaats (2,98 MB van 3,0 MB): let op bij nieuwe
+onderdelen. Versie = korte commit (`PROJECT_VER`, `-dirty` bij niet-gecommitte
+wijzigingen; `WPX_FW_VERSION` zet ze bij een build zonder git).
+Een flashmap met OTA heeft een `flash.json` en ook `boot_app0.bin` (=
+`ota_data_initial.bin`) en de drie modelbestanden (`espdl_models/*.espdl`):
+
+```json
+{"bootloader": "0x0", "partitions": "0x8000", "boot_app0": "0x10000", "firmware": "0x20000",
+ "human_face_feat": "0x620000", "pedestrian_det": "0x766000", "human_face_det": "0x7D1000"}
+```
+
+Ondertekenen: `python scripts\sign_release.py camera --upload` in winprox-clock.
+Toesteltest: seriële opdracht `OTA PAUZE`.
+
 ## Build & flash
 
 Bouwen: `python -m platformio run -e xiao` (Python 3.13 op het vaste pad,

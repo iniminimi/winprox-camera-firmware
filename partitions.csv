@@ -1,4 +1,13 @@
-# Name,   Type, SubType, Offset,  Size, Flags
-nvs,      data, nvs,     0x9000,  0x6000,
-phy_init, data, phy,     0xf000,  0x1000,
-factory,  app,  factory, 0x10000, 0x7F0000,
+# Camera met updates op afstand (OTA), 8 MB. Sinds december 2026.
+# nvs blijft op dezelfde plaats en grootte: wifi, inschrijving en sleutel blijven bij de overstap.
+# De modellen staan in eigen partities (namen uit de componenten van Espressif) en
+# veranderen niet bij een update op afstand.
+# Name,          Type, SubType, Offset,   Size
+nvs,             data, nvs,     0x9000,   0x6000
+phy_init,        data, phy,     0xF000,   0x1000
+otadata,         data, ota,     0x10000,  0x2000
+ota_0,           app,  ota_0,   0x20000,  0x300000
+ota_1,           app,  ota_1,   0x320000, 0x300000
+human_face_feat, data, spiffs,  0x620000, 0x146000
+pedestrian_det,  data, spiffs,  0x766000, 0x6B000
+human_face_det,  data, spiffs,  0x7D1000, 0x2F000

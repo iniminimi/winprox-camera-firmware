@@ -36,3 +36,10 @@ CONFIG_DEFAULT_COCO_DETECT_MODEL=3
 # CONFIG_MBEDTLS_HARDWARE_AES is not set
 # Bluetooth-setup naast het gezichtsmodel: NimBLE-buffers in PSRAM, niet intern.
 CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
+
+# Updates op afstand: terug naar de vorige versie als de nieuwe niet goed start.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+# Modellen in eigen partities (partitions.csv): de firmware wordt kleiner, OTA vervangt alleen de code.
+CONFIG_HUMAN_FACE_DETECT_MODEL_IN_FLASH_PARTITION=y
+CONFIG_HUMAN_FACE_FEAT_MODEL_IN_FLASH_PARTITION=y
+CONFIG_PEDESTRIAN_DETECT_MODEL_IN_FLASH_PARTITION=y
